@@ -1,0 +1,32 @@
+[Unit]
+Description=Whisper speech-to-text server
+After=network.target
+
+[Service]
+Type=simple
+ExecStartPre=-@ENGINE_BIN@ rm -f whisper-server
+ExecStart=@ENGINE_BIN@ run \
+        --name whisper-server \
+        --rm \
+@GPU_ARGS@
+        -v @MODELS_DIR@:/models:ro \
+        -p 127.0.0.1:@WHISPER_PORT@:@WHISPER_PORT@ \
+        --entrypoint whisper-server \
+        @WHISPER_IMAGE@ \
+            -m /models/@WHISPER_MODEL@ \
+            --host 0.0.0.0 \
+            --port @WHISPER_PORT@ \
+            --inference-path /v1/audio/transcriptions \
+            --convert
+ExecStop=@ENGINE_BIN@ stop whisper-server
+
+Restart=always
+RestartSec=10
+TimeoutStartSec=300
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=whisper-server
+
+[Install]
+WantedBy=multi-user.target

@@ -117,6 +117,7 @@ render_router() {
     done
     body=$(<"$ROUTER_TEMPLATE")
     body="${body//@ROUTER_JS@/$ROUTER_JS}"
+    backends+=$(render_whisper_route)
     body="${body//@BACKENDS@/$backends}"
     if [[ -n "$ROUTER_DEFAULT" ]]; then
         # shellcheck disable=SC2310
@@ -138,25 +139,13 @@ render_unit() {
         *) ;;
     esac
 
-    # Kept as literal indented blocks with trailing continuations so the rendered
-    # ExecStart stays one shell command.
+    gpu_args=$(container_gpu_args)
     case "$RUNTIME_GPU" in
-        amd)
-            # shellcheck disable=SC1003
-            gpu_args='        --device /dev/kfd \
-        --device /dev/dri \
-        --group-add video \
-        --security-opt seccomp=unconfined \'
-            # The AMD toolbox images ship a shell with llama-server on PATH.
-            server_cmd="llama-server"
-            ;;
-        nvidia)
-            # shellcheck disable=SC1003
-            gpu_args='        --gpus all \'
-            # ggml-org's CUDA server image has llama-server as its ENTRYPOINT, so
-            # naming it again would be passed as a model argument.
-            server_cmd=""
-            ;;
+        # The AMD toolbox images ship a shell with llama-server on PATH.
+        amd) server_cmd="llama-server" ;;
+        # ggml-org's CUDA server image has llama-server as its ENTRYPOINT, so
+        # naming it again would be passed as a model argument.
+        nvidia) server_cmd="" ;;
         *) ;;
     esac
 
@@ -187,6 +176,11 @@ if [[ "$MODE" == "render" ]]; then
     fi
     if [[ "$RENDER_ONE" == "comfyui" ]]; then
         render_comfyui_unit
+        exit 0
+    fi
+    if [[ "$RENDER_ONE" == "whisper" ]]; then
+        [[ "$WHISPER_CONFIGURED" == true ]] || { echo -e "${RED}$WHISPER_CONFIG does not exist${NC}" >&2; exit 1; }
+        render_whisper_unit
         exit 0
     fi
     if [[ "$RENDER_ONE" == "router" ]]; then
@@ -504,6 +498,40 @@ fi
 ((MCP_STOP)) && echo -e "  ${YELLOW}STOP${NC}       comfyui-mcp"
 COMFYUI_CHANGED=$((COMFYUI_UNIT_CHANGED || COMFYUI_START || COMFYUI_STOP || MCP_UNIT_CHANGED || MCP_CODE_CHANGED || MCP_START || MCP_STOP))
 
+NEW_WHISPER_UNIT=""
+[[ "$WHISPER_CONFIGURED" == true ]] && NEW_WHISPER_UNIT=$(render_whisper_unit)
+# shellcheck disable=SC2310
+CUR_WHISPER_UNIT=$(remote_exec "cat $WHISPER_UNIT_PATH 2>/dev/null" || echo "")
+WHISPER_UNIT_CHANGED=0
+if [[ "$CUR_WHISPER_UNIT" == "$NEW_WHISPER_UNIT" ]]; then
+    [[ -n "$NEW_WHISPER_UNIT" ]] && echo -e "  ${GREEN}unchanged${NC}  $WHISPER_UNIT_PATH"
+else
+    WHISPER_UNIT_CHANGED=1
+    echo -e "  ${YELLOW}CHANGED${NC}    $WHISPER_UNIT_PATH"
+    diff -u <(printf '%s\n' "$CUR_WHISPER_UNIT") <(printf '%s\n' "$NEW_WHISPER_UNIT") | sed 's/^/      /' || true
+fi
+# shellcheck disable=SC2310
+WHISPER_ACTIVE=$(remote_exec "systemctl is-active whisper-server" 2>/dev/null || true)
+# shellcheck disable=SC2310
+WHISPER_AT_BOOT=$(remote_exec "systemctl is-enabled whisper-server" 2>/dev/null || true)
+WHISPER_START=0
+WHISPER_STOP=0
+if [[ "$WHISPER_ENABLED" == true ]]; then
+    if ((WHISPER_UNIT_CHANGED)) || [[ "$WHISPER_ACTIVE" != active || "$WHISPER_AT_BOOT" != enabled ]]; then
+        WHISPER_START=1
+        # shellcheck disable=SC2310
+        remote_exec "test -f $(_shq "$MODELS_DIR/$WHISPER_MODEL" || true)" || {
+            echo -e "${RED}$MODELS_DIR/$WHISPER_MODEL is not on the target, so Whisper could not start. Put it there with make add-model first.${NC}" >&2
+            exit 1
+        }
+    fi
+elif [[ "$WHISPER_ACTIVE" == active || "$WHISPER_AT_BOOT" == enabled ]]; then
+    WHISPER_STOP=1
+fi
+((WHISPER_START)) && echo -e "  ${YELLOW}START${NC}      whisper-server (enabled in $WHISPER_CONFIG)"
+((WHISPER_STOP)) && echo -e "  ${YELLOW}STOP${NC}       whisper-server (disabled or not configured)"
+WHISPER_CHANGED=$((WHISPER_UNIT_CHANGED || WHISPER_START || WHISPER_STOP))
+
 NEW_PROXY=""
 NEW_KEY_MAP=""
 NEW_MCP_KEY_MAP=""
@@ -563,7 +591,7 @@ if [[ "$CUR_TUNNEL" != "$NEW_TUNNEL" ]]; then
     diff -u <(printf '%s\n' "$CUR_TUNNEL") <(printf '%s\n' "$NEW_TUNNEL") | sed 's/^/      /' || true
 fi
 
-if ((${#RESTART[@]} == 0 && ${#RETIRED_INSTANCES[@]} == 0 && ! FFMPEG_CHANGED && ! ROUTER_CHANGED && ! COMFYUI_CHANGED && ! PROXY_CHANGED && ! TUNNEL_CHANGED)); then
+if ((${#RESTART[@]} == 0 && ${#RETIRED_INSTANCES[@]} == 0 && ! FFMPEG_CHANGED && ! ROUTER_CHANGED && ! COMFYUI_CHANGED && ! WHISPER_CHANGED && ! PROXY_CHANGED && ! TUNNEL_CHANGED)); then
     echo -e "\n${GREEN}Nothing to do — target already matches config.${NC}"
     exit 0
 fi
@@ -585,6 +613,9 @@ if [[ "$MODE" == "dry-run" ]]; then
     ((MCP_UNIT_CHANGED)) && echo -e "${YELLOW}DRY RUN — would rewrite $COMFYUI_MCP_UNIT_PATH + daemon-reload${NC}"
     ((MCP_STOP)) && echo -e "${YELLOW}DRY RUN — would stop and disable comfyui-mcp${NC}"
     ((MCP_START)) && echo -e "${YELLOW}DRY RUN — would enable and (re)start comfyui-mcp after comfyui${NC}"
+    ((WHISPER_UNIT_CHANGED)) && echo -e "${YELLOW}DRY RUN — would rewrite $WHISPER_UNIT_PATH + daemon-reload${NC}"
+    ((WHISPER_STOP)) && echo -e "${YELLOW}DRY RUN — would stop and disable whisper-server${NC}"
+    ((WHISPER_START)) && echo -e "${YELLOW}DRY RUN — would enable and (re)start whisper-server after the instances${NC}"
     ((PROXY_CHANGED)) && echo -e "${YELLOW}DRY RUN — would rewrite ComfyUI's proxy, nginx -t and reload nginx${NC}"
     ((TUNNEL_CHANGED)) && echo -e "${YELLOW}DRY RUN — would rewrite $TUNNEL_CONFIG and restart cloudflared${NC}"
     echo -e "${YELLOW}DRY RUN — would restart: ${RESTART[*]:-nothing}${NC}"
@@ -773,6 +804,33 @@ if ((COMFYUI_UNIT_CHANGED)); then
     fi
 fi
 
+if ((WHISPER_STOP)); then
+    echo -e "${CYAN}[6/7]${NC} Stopping whisper-server"
+    remote_exec_sudo "systemctl disable --now whisper-server"
+    rb "systemctl enable --now whisper-server"
+    echo -e "  ${GREEN}stopped and disabled${NC}"
+fi
+
+if ((WHISPER_UNIT_CHANGED)); then
+    echo -e "${CYAN}[6/7]${NC} Updating $WHISPER_UNIT_PATH"
+    if [[ -n "$CUR_WHISPER_UNIT" ]]; then
+        remote_exec_sudo "cp $WHISPER_UNIT_PATH $WHISPER_UNIT_PATH.backup.$TIMESTAMP"
+        rb "cp $WHISPER_UNIT_PATH.backup.$TIMESTAMP $WHISPER_UNIT_PATH && systemctl daemon-reload"
+    fi
+    if [[ -z "$NEW_WHISPER_UNIT" ]]; then
+        remote_exec_sudo "rm -f $WHISPER_UNIT_PATH && systemctl daemon-reload"
+        echo -e "  ${GREEN}removed; kept as whisper-server.service.backup.$TIMESTAMP${NC}"
+    else
+        [[ -z "$CUR_WHISPER_UNIT" ]] && rb "rm -f $WHISPER_UNIT_PATH && systemctl daemon-reload"
+        printf '%s\n' "$NEW_WHISPER_UNIT" | remote_write_sudo "$WHISPER_UNIT_PATH" 644
+        # shellcheck disable=SC2310
+        [[ "$(remote_exec "cat $WHISPER_UNIT_PATH" || true)" == "$NEW_WHISPER_UNIT" ]] \
+            || { echo -e "${RED}the written Whisper unit does not match what was rendered${NC}" >&2; false; }
+        remote_exec_sudo "systemctl daemon-reload"
+        echo -e "  ${GREEN}written + verified + daemon-reload${NC}"
+    fi
+fi
+
 if ((VTRACER_CHANGED)); then
     echo -e "${CYAN}[6/7]${NC} Installing vtracer in $VTRACER_DIR"
     stage="$VTRACER_DIR.staging"
@@ -852,6 +910,20 @@ if ((COMFYUI_START)); then
     # shellcheck disable=SC2310
     until [[ "$(remote_exec "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$COMFYUI_PORT/system_stats" 2>/dev/null || true)" == 200 ]]; do
         (($(date +%s || true) - start < 900)) || { echo -e "\n${RED}comfyui did not answer within 900s${NC}" >&2; false; }
+        printf '.'
+        sleep 5
+    done
+    echo -e " ${GREEN}up${NC}"
+fi
+
+if ((WHISPER_START)); then
+    echo -ne "${CYAN}[7/7]${NC} Starting whisper-server "
+    rb "systemctl disable --now whisper-server"
+    remote_exec_sudo "systemctl enable whisper-server && systemctl restart whisper-server"
+    start=$(date +%s)
+    # shellcheck disable=SC2310
+    until [[ "$(remote_exec "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$WHISPER_PORT/" 2>/dev/null || true)" == 200 ]]; do
+        (($(date +%s || true) - start < 300)) || { echo -e "\n${RED}whisper-server did not answer within 300s; see journalctl -u whisper-server${NC}" >&2; false; }
         printf '.'
         sleep 5
     done

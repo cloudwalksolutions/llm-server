@@ -1,0 +1,4 @@
+enabled: true
+port: 8192
+container_image: us-east1-docker.pkg.dev/on-prem-cw-admin-project/llm-images/whisper-cpp:vulkan-20261201
+model_file: ggml-large-v3-turbo.bin
