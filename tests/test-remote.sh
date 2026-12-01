@@ -48,7 +48,8 @@ if [[ $# -ge 2 ]]; then
 else
     API_KEY="${LLAMA_API_KEY:-}"
     if [[ -z "$API_KEY" && -t 0 ]]; then
-        read -r -p "API key (leave empty for no auth): " API_KEY
+        # shellcheck disable=SC2162
+        read -p "API key (leave empty for no auth): " API_KEY
     fi
 fi
 

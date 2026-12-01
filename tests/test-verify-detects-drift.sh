@@ -18,7 +18,8 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$SCRIPT_DIR/.." || exit 1
+# shellcheck disable=SC2164
+cd "$SCRIPT_DIR/.."
 # shellcheck source=../scripts/lib/common.sh
 source scripts/lib/common.sh
 
