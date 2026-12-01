@@ -37,7 +37,7 @@ test_api_lists_models() {
     echo "TEST: GET /v1/models returns at least one model"
     result=$(curl -s --max-time 15 "$ENDPOINT/v1/models" \
         -H "Content-Type: application/json" \
-        ${AUTH_HEADER[@]+"${AUTH_HEADER[@]}"})
+        ${AUTH_HEADER[@]+"${AUTH_HEADER[@]}"} || true)
 
     count=$(echo "$result" | jq '.data | length' 2>/dev/null || echo "0")
     if [[ "$count" -lt 1 ]]; then
@@ -51,7 +51,7 @@ test_api_lists_models() {
 
 test_model_list_requires_the_key() {
     echo "TEST: GET /v1/models without the key is refused"
-    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$ENDPOINT/v1/models")
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$ENDPOINT/v1/models" || true)
     if [[ "$code" != "401" ]]; then
         echo -e "${RED}FAIL${NC}: /v1/models without a key answered $code, want 401"
         exit 1
@@ -65,16 +65,16 @@ test_completion_reports_model() {
     result=$(curl -s --max-time 60 "$ENDPOINT/v1/chat/completions" \
         -H "Content-Type: application/json" \
         ${AUTH_HEADER[@]+"${AUTH_HEADER[@]}"} \
-        -d '{"messages":[{"role":"user","content":"Reply with one word: OK"}],"max_tokens":10}')
+        -d '{"messages":[{"role":"user","content":"Reply with one word: OK"}],"max_tokens":10}' || true)
 
-    model_field=$(echo "$result" | jq -r '.model // ""' 2>/dev/null)
+    model_field=$(echo "$result" | jq -r '.model // ""' 2>/dev/null || true)
     if [[ -z "$model_field" ]]; then
         echo -e "${RED}FAIL${NC}: .model field missing from completion response"
         echo "$result" | jq . 2>/dev/null || echo "$result"
         exit 1
     fi
 
-    content=$(echo "$result" | jq -r '.choices[0].message | if .content and .content != "" then .content elif .reasoning_content then .reasoning_content else "" end' 2>/dev/null)
+    content=$(echo "$result" | jq -r '.choices[0].message | if .content and .content != "" then .content elif .reasoning_content then .reasoning_content else "" end' 2>/dev/null || true)
     if [[ -z "$content" ]]; then
         echo -e "${RED}FAIL${NC}: No content in completion response"
         echo "$result" | jq . 2>/dev/null || echo "$result"
@@ -98,8 +98,8 @@ test_active_model_matches_config() {
         result=$(curl -s --max-time 90 "$ENDPOINT/v1/chat/completions" \
             -H "Content-Type: application/json" \
             ${AUTH_HEADER[@]+"${AUTH_HEADER[@]}"} \
-            -d "{\"model\":\"$name\",\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}],\"max_tokens\":5}")
-        api_model=$(echo "$result" | jq -r '.model // ""' 2>/dev/null)
+            -d "{\"model\":\"$name\",\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}],\"max_tokens\":5}" || true)
+        api_model=$(echo "$result" | jq -r '.model // ""' 2>/dev/null || true)
 
         if [[ "$api_model" != "$name" ]]; then
             echo -e "${RED}FAIL${NC}: asked for '$name', server answered as '$api_model'"
@@ -144,7 +144,7 @@ test_per_request_model_selection() {
 
     models_result=$(curl -s --max-time 15 "$ENDPOINT/v1/models" \
         -H "Content-Type: application/json" \
-        ${AUTH_HEADER[@]+"${AUTH_HEADER[@]}"})
+        ${AUTH_HEADER[@]+"${AUTH_HEADER[@]}"} || true)
 
     model_count=$(echo "$models_result" | jq '.data | length' 2>/dev/null || echo "0")
     if [[ "$model_count" -lt 2 ]]; then
@@ -161,9 +161,9 @@ test_per_request_model_selection() {
     result=$(curl -s --max-time 90 "$ENDPOINT/v1/chat/completions" \
         -H "Content-Type: application/json" \
         ${AUTH_HEADER[@]+"${AUTH_HEADER[@]}"} \
-        -d "{\"model\": \"$target_model\", \"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}], \"max_tokens\":5}")
+        -d "{\"model\": \"$target_model\", \"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}], \"max_tokens\":5}" || true)
 
-    response_model=$(echo "$result" | jq -r '.model // ""' 2>/dev/null)
+    response_model=$(echo "$result" | jq -r '.model // ""' 2>/dev/null || true)
     if [[ -z "$response_model" ]]; then
         echo -e "${RED}FAIL${NC}: No .model in response"
         echo "$result" | jq . 2>/dev/null || echo "$result"

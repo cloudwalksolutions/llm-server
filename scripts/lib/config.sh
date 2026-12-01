@@ -22,28 +22,28 @@ load_config() {
         return 1
     fi
 
-    RUNTIME_ENGINE=$(yq '.runtime.engine' "$CONFIG_FILE")
-    RUNTIME_GPU=$(yq '.runtime.gpu' "$CONFIG_FILE")
-    INSTANCES_DIR=$(yq '.runtime.instances_dir // "/opt/llm/instances"' "$CONFIG_FILE")
-    ROUTER_MAP=$(yq '.runtime.router_map // "/etc/llama-router/models.json"' "$CONFIG_FILE")
-    MODELS_DIR=$(yq '.runtime.models_dir // "/opt/llm/models"' "$CONFIG_FILE")
+    RUNTIME_ENGINE=$(yq '.runtime.engine' "$CONFIG_FILE") || return 1
+    RUNTIME_GPU=$(yq '.runtime.gpu' "$CONFIG_FILE") || return 1
+    INSTANCES_DIR=$(yq '.runtime.instances_dir // "/opt/llm/instances"' "$CONFIG_FILE") || return 1
+    ROUTER_MAP=$(yq '.runtime.router_map // "/etc/llama-router/models.json"' "$CONFIG_FILE") || return 1
+    MODELS_DIR=$(yq '.runtime.models_dir // "/opt/llm/models"' "$CONFIG_FILE") || return 1
     FFMPEG_DIR=/opt/llm/ffmpeg
-    UNIT_PATH=$(yq '.runtime.unit_path // "/etc/systemd/system/llama-server@.service"' "$CONFIG_FILE")
-    ROUTER_CONF=$(yq '.runtime.router_conf // "/etc/nginx/conf.d/llama-router.conf"' "$CONFIG_FILE")
-    ROUTER_JS=$(yq '.runtime.router_js // "/etc/nginx/njs/llama-router.js"' "$CONFIG_FILE")
-    ROUTER_DEFAULT=$(yq '.runtime.router_default // ""' "$CONFIG_FILE")
+    UNIT_PATH=$(yq '.runtime.unit_path // "/etc/systemd/system/llama-server@.service"' "$CONFIG_FILE") || return 1
+    ROUTER_CONF=$(yq '.runtime.router_conf // "/etc/nginx/conf.d/llama-router.conf"' "$CONFIG_FILE") || return 1
+    ROUTER_JS=$(yq '.runtime.router_js // "/etc/nginx/njs/llama-router.js"' "$CONFIG_FILE") || return 1
+    ROUTER_DEFAULT=$(yq '.runtime.router_default // ""' "$CONFIG_FILE") || return 1
 
     _require_enum "runtime.engine" "$RUNTIME_ENGINE" podman docker || return 1
     _require_enum "runtime.gpu" "$RUNTIME_GPU" amd nvidia || return 1
-    GTT_FREE_FLOOR_GIB=$(yq '.runtime.gtt_free_floor_gib // 0' "$CONFIG_FILE")
-    MEM_AVAILABLE_FLOOR_GIB=$(yq '.runtime.mem_available_floor_gib // 0' "$CONFIG_FILE")
+    GTT_FREE_FLOOR_GIB=$(yq '.runtime.gtt_free_floor_gib // 0' "$CONFIG_FILE") || return 1
+    MEM_AVAILABLE_FLOOR_GIB=$(yq '.runtime.mem_available_floor_gib // 0' "$CONFIG_FILE") || return 1
     _require_uint "runtime.gtt_free_floor_gib" "$GTT_FREE_FLOOR_GIB" || return 1
     _require_uint "runtime.mem_available_floor_gib" "$MEM_AVAILABLE_FLOOR_GIB" || return 1
 
     # Rendered into the unit template. These were dead config until deploy took
     # ownership of the unit — the values were hardcoded on the target.
-    RES_LIMIT_NOFILE=$(yq '.resources.limit_nofile // 65535' "$CONFIG_FILE")
-    RES_LIMIT_MEMLOCK=$(yq '.resources.limit_memlock // "infinity"' "$CONFIG_FILE")
+    RES_LIMIT_NOFILE=$(yq '.resources.limit_nofile // 65535' "$CONFIG_FILE") || return 1
+    RES_LIMIT_MEMLOCK=$(yq '.resources.limit_memlock // "infinity"' "$CONFIG_FILE") || return 1
     _require_int "resources.limit_nofile" "$RES_LIMIT_NOFILE" || return 1
     _require_no_control_chars "resources.limit_memlock" "$RES_LIMIT_MEMLOCK" || return 1
 
@@ -61,9 +61,9 @@ load_config() {
         return 1
     fi
 
-    FFMPEG_URL=$(yq '.runtime.ffmpeg.url' "$CONFIG_FILE")
+    FFMPEG_URL=$(yq '.runtime.ffmpeg.url' "$CONFIG_FILE") || return 1
     _require_match "runtime.ffmpeg.url" "$FFMPEG_URL" '^https://[^[:space:]]+$' || return 1
-    FFMPEG_SHA256=$(yq '.runtime.ffmpeg.sha256' "$CONFIG_FILE")
+    FFMPEG_SHA256=$(yq '.runtime.ffmpeg.sha256' "$CONFIG_FILE") || return 1
     _require_match "runtime.ffmpeg.sha256" "$FFMPEG_SHA256" '^[0-9a-f]{64}$' || return 1
 
     mapfile -t INSTANCE_NAMES < <(yq -r '.instances | to_entries | .[] | select(.value.enabled != false) | .key' "$CONFIG_FILE" || true)
@@ -91,7 +91,7 @@ load_config() {
     local -A _seen_ports=()
     local p
     for n in "${INSTANCE_NAMES[@]}"; do
-        p=$(_ivalue "$n" port)
+        p=$(_ivalue "$n" port) || return 1
         [[ "$p" == "null" || -z "$p" ]] && continue
         if [[ -n "${_seen_ports[$p]:-}" ]]; then
             _cfg_err "instances '${_seen_ports[$p]}' and '$n' both use port $p"
@@ -111,48 +111,52 @@ load_config() {
 # Uses has() rather than `//` — yq's alternative operator treats `false` and ""
 # as absent, so `false // default` would silently return the default.
 _ivalue() {
-    local name="$1" key="$2"
-    if [[ "$(yq -r ".instances.\"$name\" | has(\"$key\")" "$CONFIG_FILE" || true)" == "true" ]]; then
+    local name="$1" key="$2" has
+    has=$(yq -r ".instances.\"$name\" | has(\"$key\")" "$CONFIG_FILE") || return 1
+    if [[ "$has" == "true" ]]; then
         yq -r ".instances.\"$name\".$key" "$CONFIG_FILE"
-    elif [[ "$(yq -r ".defaults | has(\"$key\")" "$CONFIG_FILE" || true)" == "true" ]]; then
-        yq -r ".defaults.$key" "$CONFIG_FILE"
-    else
-        printf 'null'
+        return
     fi
+    has=$(yq -r ".defaults | has(\"$key\")" "$CONFIG_FILE") || return 1
+    if [[ "$has" == "true" ]]; then
+        yq -r ".defaults.$key" "$CONFIG_FILE"
+        return
+    fi
+    printf 'null'
 }
 
 # Populate INST_* for one instance and derive its context total.
 load_instance() {
     local name="$1"
     INST_NAME="$name"
-    INST_PORT=$(_ivalue "$name" port)
-    INST_MODEL_FILE=$(_ivalue "$name" model_file)
-    INST_CONTEXT_PER_REQUEST=$(_ivalue "$name" context_per_request)
-    INST_PARALLEL_SLOTS=$(_ivalue "$name" parallel_slots)
-    INST_KV_UNIFIED=$(_ivalue "$name" kv_unified)
-    INST_BATCH_SIZE=$(_ivalue "$name" batch_size)
-    INST_UBATCH_SIZE=$(_ivalue "$name" ubatch_size)
-    INST_THREADS_GEN=$(_ivalue "$name" threads_gen)
-    INST_THREADS_BATCH=$(_ivalue "$name" threads_batch)
-    INST_THREADS_HTTP=$(_ivalue "$name" threads_http)
-    INST_CACHE_REUSE=$(_ivalue "$name" cache_reuse)
-    INST_CACHE_TYPE_K=$(_ivalue "$name" cache_type_k)
-    INST_CACHE_TYPE_V=$(_ivalue "$name" cache_type_v)
-    INST_FLASH_ATTN=$(_ivalue "$name" flash_attn)
-    INST_DRAFT_MAX=$(_ivalue "$name" draft_max)
-    INST_SPEC_TYPE=$(_ivalue "$name" spec_type)
-    INST_REASONING=$(_ivalue "$name" reasoning)
-    INST_REASONING_BUDGET=$(_ivalue "$name" reasoning_budget)
-    INST_CACHE_RAM=$(_ivalue "$name" cache_ram)
-    INST_REASONING_BUDGET_MESSAGE=$(_ivalue "$name" reasoning_budget_message)
-    INST_CONTAINER_IMAGE=$(_ivalue "$name" container_image)
-    INST_SAMPLING=$(yq -o=json -I=0 ".instances.\"$name\".sampling // {}" "$CONFIG_FILE")
+    INST_PORT=$(_ivalue "$name" port) || return 1
+    INST_MODEL_FILE=$(_ivalue "$name" model_file) || return 1
+    INST_CONTEXT_PER_REQUEST=$(_ivalue "$name" context_per_request) || return 1
+    INST_PARALLEL_SLOTS=$(_ivalue "$name" parallel_slots) || return 1
+    INST_KV_UNIFIED=$(_ivalue "$name" kv_unified) || return 1
+    INST_BATCH_SIZE=$(_ivalue "$name" batch_size) || return 1
+    INST_UBATCH_SIZE=$(_ivalue "$name" ubatch_size) || return 1
+    INST_THREADS_GEN=$(_ivalue "$name" threads_gen) || return 1
+    INST_THREADS_BATCH=$(_ivalue "$name" threads_batch) || return 1
+    INST_THREADS_HTTP=$(_ivalue "$name" threads_http) || return 1
+    INST_CACHE_REUSE=$(_ivalue "$name" cache_reuse) || return 1
+    INST_CACHE_TYPE_K=$(_ivalue "$name" cache_type_k) || return 1
+    INST_CACHE_TYPE_V=$(_ivalue "$name" cache_type_v) || return 1
+    INST_FLASH_ATTN=$(_ivalue "$name" flash_attn) || return 1
+    INST_DRAFT_MAX=$(_ivalue "$name" draft_max) || return 1
+    INST_SPEC_TYPE=$(_ivalue "$name" spec_type) || return 1
+    INST_REASONING=$(_ivalue "$name" reasoning) || return 1
+    INST_REASONING_BUDGET=$(_ivalue "$name" reasoning_budget) || return 1
+    INST_CACHE_RAM=$(_ivalue "$name" cache_ram) || return 1
+    INST_REASONING_BUDGET_MESSAGE=$(_ivalue "$name" reasoning_budget_message) || return 1
+    INST_CONTAINER_IMAGE=$(_ivalue "$name" container_image) || return 1
+    INST_SAMPLING=$(yq -o=json -I=0 ".instances.\"$name\".sampling // {}" "$CONFIG_FILE") || return 1
 
-    INST_DRAFT_MODEL=$(_ivalue "$name" draft_model)
+    INST_DRAFT_MODEL=$(_ivalue "$name" draft_model) || return 1
     [[ "$INST_DRAFT_MODEL" == "null" ]] && INST_DRAFT_MODEL=""
-    INST_MMPROJ_FILE=$(_ivalue "$name" mmproj_file)
+    INST_MMPROJ_FILE=$(_ivalue "$name" mmproj_file) || return 1
     [[ "$INST_MMPROJ_FILE" == "null" ]] && INST_MMPROJ_FILE=""
-    INST_IMAGE_MIN_TOKENS=$(_ivalue "$name" image_min_tokens)
+    INST_IMAGE_MIN_TOKENS=$(_ivalue "$name" image_min_tokens) || return 1
     [[ "$INST_IMAGE_MIN_TOKENS" == "null" ]] && INST_IMAGE_MIN_TOKENS=0
 
     local p="instances.$name"

@@ -73,7 +73,7 @@ fi
 echo ""
 
 # Health check
-health=$(curl -s -o /dev/null -w "%{http_code}" "$ENDPOINT/health" 2>/dev/null)
+health=$(curl -s -o /dev/null -w "%{http_code}" "$ENDPOINT/health" 2>/dev/null || true)
 if [[ "$health" != "200" ]]; then
     echo -e "${RED}FAIL${NC}: Server not reachable (HTTP $health)"
     echo ""
@@ -94,10 +94,10 @@ result=$(curl -s --max-time 120 "$ENDPOINT/v1/chat/completions" \
         "messages": [{"role": "user", "content": "Say hello in exactly 5 words."}],
         "max_tokens": 50,
         "temperature": 0.7
-    }' 2>/dev/null)
+    }' 2>/dev/null || true)
 
 if command -v jq &>/dev/null; then
-    response=$(echo "$result" | jq -r '.choices[0].message | if .content and .content != "" then .content elif .reasoning_content then .reasoning_content else empty end')
+    response=$(echo "$result" | jq -r '.choices[0].message | if .content and .content != "" then .content elif .reasoning_content then .reasoning_content else empty end' 2>/dev/null || true)
     if [[ -n "$response" ]]; then
         echo -e "Response: ${GREEN}$response${NC}"
         echo ""

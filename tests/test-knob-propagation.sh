@@ -164,8 +164,8 @@ check_instance() {
             got=$(_arg -md | sed 's|.*/||')
             assert_eq "draft_model -> live -md" \
                 "$got" "$INST_DRAFT_MODEL"
-            got=$(_arg --draft-max)
-            assert_eq "draft_max -> live --draft-max" \
+            got=$(_arg --spec-draft-n-max)
+            assert_eq "draft_max -> live --spec-draft-n-max" \
                 "$got" "$INST_DRAFT_MAX"
         fi
     fi
