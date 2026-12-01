@@ -1,0 +1,400 @@
+package llm_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"github.com/cloudwalksolutions/llm-server/go/llm"
+	"google.golang.org/genai"
+)
+
+var _ = Describe("LlamaCpp", func() {
+	var (
+		server   *httptest.Server
+		model    *llm.LlamaCpp
+		captured map[string]any
+	)
+
+	capture := func(_ http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&captured)
+	}
+
+	BeforeEach(func() {
+		captured = nil
+	})
+
+	AfterEach(func() {
+		server.Close()
+	})
+
+	Context("when the server returns an error", func() {
+		BeforeEach(func() {
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusInternalServerError)
+			}))
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model", HTTPClient: &http.Client{}})
+		})
+
+		It("surfaces the error for non-streaming requests", func() {
+			_, err := generate(model, "Hello", false)
+			Expect(err).To(MatchError(ContainSubstring("status 500")))
+		})
+
+		It("surfaces the error for streaming requests", func() {
+			_, err := generate(model, "Hello", true)
+			Expect(err).To(MatchError(ContainSubstring("status 500")))
+		})
+	})
+
+	Context("with a successful response", func() {
+		BeforeEach(func() {
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				capture(w, r)
+				writeOpenAIResponse(w, "Hi there")
+			}))
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model"})
+		})
+
+		It("returns the content", func() {
+			text, err := generate(model, "Hello", false)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(text).To(Equal("Hi there"))
+			Expect(captured["stream"]).To(BeFalse())
+		})
+
+		It("returns plain spaces where the model writes no-break ones", func() {
+			server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeOpenAIResponse(w, "Dr. Quigley's Marina")
+			})
+
+			text, err := generate(model, "Hello", false)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(text).To(Equal("Dr. Quigley's Marina"))
+		})
+
+		It("surfaces token usage on the response", func() {
+			usage, err := collectUsage(model, false)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(usage).NotTo(BeNil())
+			Expect(usage.PromptTokenCount).To(Equal(int32(5)))
+			Expect(usage.CandidatesTokenCount).To(Equal(int32(3)))
+		})
+
+		It("prepends system instruction to messages", func() {
+			text, err := generateWithSystem(model, "Hello", "Be helpful", false)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(text).To(Equal("Hi there"))
+
+			messages := captured["messages"].([]any)
+			first := messages[0].(map[string]any)
+			Expect(first["role"]).To(Equal("system"))
+			Expect(first["content"]).To(Equal("Be helpful"))
+		})
+
+		It("sends API key in Authorization header", func() {
+			var header string
+			server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				header = r.Header.Get("Authorization")
+				writeOpenAIResponse(w, "ok")
+			})
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model", APIKey: "sk-test"})
+
+			_, err := generate(model, "Hello", false)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(header).To(Equal("Bearer sk-test"))
+		})
+	})
+
+	Context("when the response has no choices", func() {
+		BeforeEach(func() {
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{}})
+			}))
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model"})
+		})
+
+		It("returns an error", func() {
+			_, err := generate(model, "Hello", false)
+			Expect(err).To(MatchError(ContainSubstring("no choices")))
+		})
+	})
+
+	Context("when a transient error precedes a successful response", func() {
+		It("retries with the configured client until it succeeds", func() {
+			var hits int32
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if atomic.AddInt32(&hits, 1) <= 2 {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				writeOpenAIResponse(w, "Recovered")
+			}))
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{
+				BaseURL:    server.URL,
+				Model:      "test-model",
+				HTTPClient: llm.NewRetryingHTTPClient(3, time.Millisecond, time.Millisecond),
+			})
+
+			text, err := generate(model, "Hello", false)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(text).To(Equal("Recovered"))
+			Expect(hits).To(Equal(int32(3)))
+		})
+	})
+
+	Context("with streaming enabled", func() {
+		BeforeEach(func() {
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				capture(w, r)
+				writeOpenAIStreamResponse(w, "Hello", " world", "!")
+			}))
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model"})
+		})
+
+		It("assembles streamed chunks into the full response", func() {
+			text, err := generate(model, "Hello", true)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(text).To(Equal("Hello world!"))
+			Expect(captured["stream"]).To(BeTrue())
+		})
+
+		It("emits full accumulated text in final non-partial event for session history", func() {
+			text, err := collectFinalNonPartialText(model, true)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(text).To(Equal("Hello world!"))
+		})
+
+		It("surfaces token usage on the final streamed response", func() {
+			usage, err := collectUsage(model, true)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(usage).NotTo(BeNil())
+			Expect(usage.PromptTokenCount).To(Equal(int32(5)))
+			Expect(usage.CandidatesTokenCount).To(Equal(int32(3)))
+			Expect(captured["stream_options"]).To(HaveKeyWithValue("include_usage", true))
+		})
+
+		It("surfaces a stream cut off mid-answer as an error, not a short answer", func() {
+			server.Config.Handler = cutOffMidStream("data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n")
+
+			_, err := generate(model, "Hello", true)
+
+			Expect(err).To(MatchError(ContainSubstring("stream")))
+		})
+
+		It("streams plain spaces where the model writes no-break ones", func() {
+			server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeOpenAIStreamResponse(w, "Dr. Quigley's", " Marina")
+			})
+
+			var streamed string
+			for resp, err := range model.GenerateContent(context.Background(), userRequest("Hello"), true) {
+				Expect(err).NotTo(HaveOccurred())
+				if resp.Partial {
+					streamed += llm.ExtractText(resp.Content)
+				}
+			}
+
+			Expect(streamed).To(Equal("Dr. Quigley's Marina"))
+		})
+	})
+
+	Context("with tool calling", func() {
+		It("includes tool declarations in the request to the LLM", func() {
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				capture(w, r)
+				writeOpenAIResponse(w, "No tools needed")
+			}))
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model"})
+
+			_, err := collectText(model, weatherRequest("What is the weather?"), false)
+
+			Expect(err).NotTo(HaveOccurred())
+			tools := captured["tools"].([]any)
+			Expect(tools).To(HaveLen(1))
+			fn := tools[0].(map[string]any)["function"].(map[string]any)
+			Expect(fn["name"]).To(Equal("get_weather"))
+		})
+
+		It("requires a tool call when the request says one is needed", func() {
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				capture(w, r)
+				writeOpenAIResponse(w, "{}")
+			}))
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model"})
+
+			_, err := collectText(model, requiredWeatherRequest("What is the weather?"), false)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(captured).To(HaveKeyWithValue("tool_choice", "required"))
+			Expect(captured).To(HaveKeyWithValue("reasoning_budget_tokens", BeEquivalentTo(0)))
+		})
+
+		It("parses tool_calls from the LLM into FunctionCall parts", func() {
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				writeOpenAIToolCallResponse(w, "get_weather", `{"location":"Chicago"}`)
+			}))
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model"})
+
+			fc := collectFunctionCall(model, userRequest("What is the weather?"), false)
+
+			Expect(fc).NotTo(BeNil())
+			Expect(fc.ID).To(Equal("call_123"))
+			Expect(fc.Name).To(Equal("get_weather"))
+			Expect(fc.Args).To(HaveKeyWithValue("location", "Chicago"))
+		})
+
+		It("parses streamed tool_calls into a final FunctionCall part", func() {
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				writeOpenAIStreamToolCallResponse(w, "get_weather", `{"location":"Chicago"}`)
+			}))
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model"})
+
+			fc := collectFunctionCall(model, userRequest("What is the weather?"), true)
+
+			Expect(fc).NotTo(BeNil())
+			Expect(fc.ID).To(Equal("call_123"))
+			Expect(fc.Name).To(Equal("get_weather"))
+			Expect(fc.Args).To(HaveKeyWithValue("location", "Chicago"))
+		})
+
+		It("converts FunctionResponse content back to the LLM", func() {
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				capture(w, r)
+				writeOpenAIResponse(w, "It is sunny in Chicago")
+			}))
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model"})
+
+			text, err := generateWithFunctionResponse(model, "get_weather", map[string]any{"temp": 72})
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(text).To(Equal("It is sunny in Chicago"))
+			messages := captured["messages"].([]any)
+			last := messages[len(messages)-1].(map[string]any)
+			Expect(last["role"]).To(Equal("tool"))
+		})
+	})
+
+	Context("with reasoning content", func() {
+		It("returns non-streamed reasoning as a thought beside the answer, in one response", func() {
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeOpenAIResponseWithReasoning(w, "The answer is 42", "Let me think about the bilge")
+			}))
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model"})
+
+			responses, err := collectResponses(model, userRequest("review this job"), false)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(responses).To(HaveLen(1))
+			Expect(responses[0].Content.Parts).To(Equal([]*genai.Part{
+				{Text: "Let me think about the bilge", Thought: true},
+				{Text: "The answer is 42"},
+			}))
+			Expect(string(responses[0].FinishReason)).To(Equal("stop"))
+		})
+
+		It("streams reasoning as thoughts and ends with the reasoning beside the answer", func() {
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeOpenAIStreamWithReasoning(w, "Let me think...", "The answer is 42")
+			}))
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model", Thinking: llm.ThinkingMedium})
+
+			responses, err := collectResponses(model, userRequest("What is the answer?"), true)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(responses[0].Partial).To(BeTrue())
+			Expect(responses[0].Content.Parts).To(Equal([]*genai.Part{{Text: "Let me think...", Thought: true}}))
+			final := responses[len(responses)-1]
+			Expect(final.Partial).To(BeFalse())
+			Expect(final.Content.Parts).To(Equal([]*genai.Part{
+				{Text: "Let me think...", Thought: true},
+				{Text: "The answer is 42"},
+			}))
+		})
+	})
+
+	Context("with a thinking level", func() {
+		It("asks the server to reason with that much effort", func() {
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				capture(w, r)
+				writeOpenAIResponse(w, "{}")
+			}))
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model", Thinking: llm.ThinkingHigh})
+
+			_, err := generate(model, "hi", false)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(captured).To(HaveKeyWithValue("reasoning_effort", "high"))
+			Expect(captured).NotTo(HaveKey("chat_template_kwargs"))
+		})
+	})
+
+	Context("with thinking disabled", func() {
+		It("tells the server not to think via chat_template_kwargs", func() {
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				capture(w, r)
+				writeOpenAIResponse(w, "{}")
+			}))
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model", Thinking: llm.ThinkingOff})
+
+			_, err := generate(model, "hi", false)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(captured["chat_template_kwargs"]).To(HaveKeyWithValue("enable_thinking", false))
+			Expect(captured).NotTo(HaveKey("reasoning_effort"))
+		})
+
+		It("asks gpt-oss, which always reasons, to reason as little as it can", func() {
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				capture(w, r)
+				writeOpenAIResponse(w, "{}")
+			}))
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "gpt-oss-120b", Thinking: llm.ThinkingOff})
+
+			_, err := generate(model, "hi", false)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(captured).To(HaveKeyWithValue("reasoning_effort", "low"))
+			Expect(captured).NotTo(HaveKey("chat_template_kwargs"))
+		})
+
+		It("streams only the answer, keeping the reasoning a model does anyway on the final response", func() {
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeOpenAIStreamWithReasoning(w, "Let me think...", "The answer is 42")
+			}))
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "gpt-oss-120b", Thinking: llm.ThinkingOff})
+
+			responses, err := collectResponses(model, userRequest("Hello"), true)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(responses[0].Content.Parts).To(Equal([]*genai.Part{{Text: "The answer is 42"}}))
+			Expect(responses[len(responses)-1].Content.Parts).To(Equal([]*genai.Part{
+				{Text: "Let me think...", Thought: true},
+				{Text: "The answer is 42"},
+			}))
+		})
+	})
+
+	Context("when the server never answers", func() {
+		It("gives up with an error once the request runs out of time", func() {
+			server = httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				select {
+				case <-r.Context().Done():
+				case <-time.After(time.Second):
+				}
+			}))
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model", Timeout: 50 * time.Millisecond})
+
+			_, err := generate(model, "hi", false)
+
+			Expect(err).To(MatchError(ContainSubstring("deadline exceeded")))
+		})
+	})
+})

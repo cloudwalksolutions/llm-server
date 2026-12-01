@@ -28,8 +28,10 @@ help:
 	@echo "  make ssh           SSH into server"
 	@echo ""
 	@echo "Testing:"
-	@echo "  make lint          Shellcheck all scripts"
-	@echo "  make test-unit     Offline render/config tests (no server needed)"
+	@echo "  make lint          Shellcheck all scripts, vet and lint the Go client"
+	@echo "  make test-unit     Offline tests: render/config, Go and Python clients (no server needed)"
+	@echo "  make go-test       Go client unit tests          (make go-integration: against the live server)"
+	@echo "  make py-test       Python client unit tests      (make py-integration: against the live server)"
 	@echo "  make test-context  Assert the effective per-request context window"
 	@echo "  make verify        Assert the running server matches llama.yaml"
 	@echo "  make test-drift    Assert verify actually fails on a drifted target"
@@ -116,17 +118,43 @@ ssh:
 	@./scripts/server-utils.sh ssh_in
 
 .PHONY: lint
-lint:
+lint: go-lint
 	@command -v shellcheck >/dev/null 2>&1 || { \
 	  echo "shellcheck not installed. Install: sudo apt install shellcheck"; exit 1; }
 	@shellcheck $$(git ls-files '*.sh')
 	@echo "shellcheck clean"
 
 .PHONY: test-unit
-test-unit:
+test-unit: go-test py-test
 	@./tests/test-render.sh
 	@./tests/test-agent-judge.sh
 	@cd comfyui-mcp && uv run --locked pytest -q
+
+.PHONY: go-lint
+go-lint:
+	@cd go && go vet ./... && golangci-lint run ./...
+
+.PHONY: go-test
+go-test:
+	@cd go && go test -race -count=1 ./... -ginkgo.skip-file=_integration_test.go
+
+.PHONY: py-test
+py-test:
+	@cd python && uv run --locked pytest -q -m "not integration"
+
+# The live suites need the server in .env and an Ollama: a local one, else a Docker container.
+USE_OLLAMA ?= true
+LIVE_ENV = set -a; . ./.env; set +a; \
+  export LLAMACPP_BASE_URL="https://$$LLM_HOST" LLAMACPP_API_KEY="$$LLAMA_API_KEY" USE_OLLAMA="$(USE_OLLAMA)"; \
+  export LLAMACPP_MODEL="$${LLAMACPP_MODEL:-$$(yq -r .runtime.router_default config/llama.yaml)}"
+
+.PHONY: go-integration
+go-integration:
+	@$(LIVE_ENV); cd go && go test -count=1 -timeout 30m ./... -ginkgo.focus-file=_integration_test.go -ginkgo.v
+
+.PHONY: py-integration
+py-integration:
+	@$(LIVE_ENV); cd python && uv run --locked pytest -q -m integration
 
 .PHONY: test-unit-accept
 test-unit-accept:
