@@ -513,6 +513,67 @@ test_a_new_file_takes_its_directorys_owner() {
     pass "new file owned like its directory"
 }
 
+test_a_local_address_is_local_under_pipefail() {
+    echo "TEST: a target address on this machine needs no SSH, whatever the caller's pipefail"
+    local local_rc=0 remote_rc=0
+    (
+        set -o pipefail
+        hostname() {
+            [[ "${1:-}" == -I ]] || { echo box; return; }
+            printf '10.0.0.5 '
+            seq -f '172.16.%g.1' 1 20000 | tr '\n' ' '
+        }
+        REMOTE_HOST=10.0.0.5 _is_local_host
+    ) || local_rc=$?
+    (
+        hostname() { [[ "${1:-}" == -I ]] && echo "10.0.0.5 " || echo box; }
+        REMOTE_HOST=10.0.0.50 _is_local_host
+    ) || remote_rc=$?
+    if ((local_rc == 0 && remote_rc != 0)); then
+        pass "10.0.0.5 is local, 10.0.0.50 is not"
+    else
+        fail "local exit $local_rc (want 0), remote exit $remote_rc (want non-zero)"
+    fi
+}
+
+test_a_failing_yq_fails_the_load() {
+    echo "TEST: when yq fails on one key, loading fails rather than leaving that value empty"
+    local stub real_yq instance_rc=0 config_rc=0
+    stub=$(mktemp -d)
+    real_yq=$(command -v yq)
+    printf '#!/bin/sh\ncase "$*" in *"%s"*) exit 1 ;; esac\nexec %s "$@"\n' draft_model "$real_yq" > "$stub/yq"
+    chmod +x "$stub/yq"
+    (use_fixture amd; PATH="$stub:$PATH" load_instance base >/dev/null 2>&1) || instance_rc=$?
+    printf '#!/bin/sh\ncase "$*" in *"%s"*) exit 1 ;; esac\nexec %s "$@"\n' router_default "$real_yq" > "$stub/yq"
+    (PATH="$stub:$PATH" load_config "$FIXTURES/amd.yaml" >/dev/null 2>&1) || config_rc=$?
+    rm -rf "$stub"
+    if ((instance_rc != 0 && config_rc != 0)); then
+        pass "load_instance and load_config both fail"
+    else
+        fail "load_instance exit $instance_rc, load_config exit $config_rc"
+    fi
+}
+
+test_a_failed_check_is_not_an_absent_file() {
+    echo "TEST: a file check that cannot reach the target fails, rather than reporting the file absent"
+    local answers rc=0
+    answers=$(
+        # shellcheck disable=SC2329
+        remote_exec() { [[ "$1" == "test -f /x" ]] && return 0; [[ "$1" == "test -f /gone" ]] && return 1; return 255; }
+        # shellcheck disable=SC2329
+        remote_exec_sudo() { [[ "$1" == "test -e /y" ]]; }
+        remote_has -f /x
+        remote_has -f /gone
+        remote_has --sudo -e /y
+        remote_has -f /unreachable 2>/dev/null
+    ) || rc=$?
+    if [[ "$answers" == $'yes\nno\nyes' && "$rc" == 255 ]]; then
+        pass "yes, no, and an SSH failure is an error"
+    else
+        fail "answers=[${answers//$'\n'/,}] exit $rc"
+    fi
+}
+
 test_router_map_points_default_at_the_configured_instance() {
     echo "TEST: _default follows the instance runtime.router_default names"
     local after v
@@ -789,6 +850,20 @@ test_router_has_a_backend_for_every_instance() {
     pass "one backend per instance"
 }
 
+test_router_refuses_a_default_that_is_not_an_instance() {
+    echo "TEST: the router is not rendered when runtime.router_default names no instance"
+    local cfg out rc=0
+    cfg=$(mktemp)
+    yq '.runtime.router_default = "retired"' "$FIXTURES/amd.yaml" > "$cfg"
+    out=$(LLAMA_CONFIG="$cfg" "$DEPLOY" --render router 2>&1) || rc=$?
+    rm -f "$cfg"
+    if ((rc != 0)) && [[ "$out" == *"router_default names retired"* && "$out" != *"KEY_CHECK"* ]]; then
+        pass "refused, naming the missing instance"
+    else
+        fail "exit $rc, output: ${out:0:300}"
+    fi
+}
+
 test_comfyui_is_published_on_loopback_only() {
     echo "TEST: ComfyUI publishes one port, on loopback"
     local unit published
@@ -956,7 +1031,11 @@ else
              test_unit_drafts_with_the_current_speculative_flags \
              test_router_map_gains_a_new_instance_and_keeps_the_rest \
              test_a_new_file_takes_its_directorys_owner \
+             test_a_failed_check_is_not_an_absent_file \
+             test_a_failing_yq_fails_the_load \
+             test_a_local_address_is_local_under_pipefail \
              test_router_has_a_backend_for_every_instance \
+             test_router_refuses_a_default_that_is_not_an_instance \
              test_comfyui_is_published_on_loopback_only \
              test_a_disabled_instance_is_not_deployed \
              test_tunnel_routes_each_hostname_then_refuses_the_rest \

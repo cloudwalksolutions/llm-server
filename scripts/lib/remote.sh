@@ -27,8 +27,9 @@ load_target() {
 # True if REMOTE_HOST is this machine (no SSH needed)
 _is_local_host() {
     [[ "$REMOTE_HOST" == "localhost" || "$REMOTE_HOST" == "127.0.0.1" || "$REMOTE_HOST" == "$(hostname || true)" ]] && return 0
-    # shellcheck disable=SC2312
-    hostname -I 2>/dev/null | tr ' ' '\n' | grep -qx "$REMOTE_HOST"
+    local addresses
+    addresses=" $(hostname -I 2>/dev/null || true) "
+    [[ "$addresses" == *" $REMOTE_HOST "* ]]
 }
 
 # SSH command as an argv array, so nothing goes through eval
@@ -67,6 +68,21 @@ remote_exec() {
         local) bash -c "$*"; return ;;
         none)  _no_auth; return 1 ;;
         *)     _ssh_run "$REMOTE_USER@$REMOTE_HOST" "$*" ;;
+    esac
+}
+
+# Prints yes or no for `test <flag> <path>` on the target; any other exit status is an error.
+remote_has() {
+    local run=remote_exec rc=0
+    if [[ "$1" == --sudo ]]; then
+        run=remote_exec_sudo
+        shift
+    fi
+    "$run" "test $1 $2" || rc=$?
+    case "$rc" in
+        0) echo yes ;;
+        1) echo no ;;
+        *) echo -e "${RED}could not check $2 on the target (exit $rc)${NC}" >&2; return "$rc" ;;
     esac
 }
 

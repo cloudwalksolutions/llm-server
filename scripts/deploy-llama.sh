@@ -85,6 +85,14 @@ UNIT_TEMPLATE="$SCRIPT_DIR/../templates/llama-server@.service.in"
 ROUTER_TEMPLATE="$SCRIPT_DIR/../templates/llama-router.conf.in"
 ROUTER_JS_SOURCE="$SCRIPT_DIR/../templates/llama-router.js"
 
+load_router_default() {
+    if [[ " ${INSTANCE_NAMES[*]} " != *" $ROUTER_DEFAULT "* ]]; then
+        echo -e "  ${RED}runtime.router_default names $ROUTER_DEFAULT, which is not an instance${NC}" >&2
+        return 1
+    fi
+    load_instance "$ROUTER_DEFAULT"
+}
+
 render_router() {
     local backends="" key_check_port="" port name body
     # shellcheck disable=SC2310
@@ -110,8 +118,11 @@ render_router() {
     body=$(<"$ROUTER_TEMPLATE")
     body="${body//@ROUTER_JS@/$ROUTER_JS}"
     body="${body//@BACKENDS@/$backends}"
-    # shellcheck disable=SC2310
-    [[ -n "$ROUTER_DEFAULT" ]] && load_instance "$ROUTER_DEFAULT" && key_check_port="$INST_PORT"
+    if [[ -n "$ROUTER_DEFAULT" ]]; then
+        # shellcheck disable=SC2310
+        load_router_default || return 1
+        key_check_port="$INST_PORT"
+    fi
     body="${body//@KEY_CHECK_PORT@/$key_check_port}"
     printf '%s\n' "$body"
 }
@@ -248,8 +259,8 @@ fi
 NEW_INSTANCES=()
 EXISTING_INSTANCES=()
 for name in "${INSTANCE_NAMES[@]}"; do
-    # shellcheck disable=SC2310
-    if remote_exec "test -f $INSTANCES_DIR/$name.conf"; then
+    has_conf=$(remote_has -f "$INSTANCES_DIR/$name.conf")
+    if [[ "$has_conf" == yes ]]; then
         EXISTING_INSTANCES+=("$name")
         continue
     fi
@@ -306,9 +317,7 @@ for name in "${INSTANCE_NAMES[@]}"; do
     fi
 done
 if [[ -n "$ROUTER_DEFAULT" ]]; then
-    [[ " ${INSTANCE_NAMES[*]} " == *" $ROUTER_DEFAULT "* ]] \
-        || { echo -e "  ${RED}runtime.router_default names $ROUTER_DEFAULT, which is not an instance${NC}" >&2; exit 1; }
-    load_instance "$ROUTER_DEFAULT"
+    load_router_default
     NEW_ROUTER_JSON=$(router_map_default "$NEW_ROUTER_JSON" "$INST_PORT")
     [[ "$(jq -r '._default // ""' <<<"$ROUTER_JSON" || true)" == "127.0.0.1:$INST_PORT" ]] \
         || echo -e "  ${YELLOW}CHANGED${NC}    route _default -> $ROUTER_DEFAULT (127.0.0.1:$INST_PORT)"
@@ -632,9 +641,9 @@ run_rollback() {
 trap run_rollback ERR
 
 replace_remote_file() {
-    local path="$1" mode="$2" undo="$3" content="$4"
-    # shellcheck disable=SC2310
-    if remote_exec_sudo "test -e $path"; then
+    local path="$1" mode="$2" undo="$3" content="$4" exists
+    exists=$(remote_has --sudo -e "$path")
+    if [[ "$exists" == yes ]]; then
         remote_exec_sudo "cp -p $path $path.backup.$TIMESTAMP"
         rb "cp -p $path.backup.$TIMESTAMP $path && $undo"
     else
@@ -785,8 +794,8 @@ fi
 if ((MCP_CODE_CHANGED)); then
     echo -e "${CYAN}[6/7]${NC} Installing the MCP server in $COMFYUI_MCP_DIR"
     mcp_dir=$(_shq "$COMFYUI_MCP_DIR")
-    # shellcheck disable=SC2310
-    if remote_exec "test -d $mcp_dir"; then
+    has_mcp_dir=$(remote_has -d "$mcp_dir")
+    if [[ "$has_mcp_dir" == yes ]]; then
         remote_exec "cp -a $mcp_dir $mcp_dir.backup.$TIMESTAMP"
         rb "rm -rf $mcp_dir && mv $mcp_dir.backup.$TIMESTAMP $mcp_dir"
     else
