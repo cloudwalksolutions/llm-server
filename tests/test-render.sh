@@ -456,6 +456,72 @@ test_comfyui_refuses_an_unpinned_vtracer() {
     expect_comfyui_reject "vtracer over plain http"  '.vtracer.url = "http://example.com/vtracer.tar.gz"'
 }
 
+test_whisper_example_is_valid() {
+    echo "TEST: config/whisper.example.yaml loads"
+    local out msg
+    if ! out=$(WHISPER_CONFIG=config/whisper.example.yaml LLAMA_CONFIG=config/llama.example.yaml "$DEPLOY" --render whisper 2>&1); then
+        # shellcheck disable=SC2001
+        msg=$(sed 's/\x1b\[[0-9;]*m//g' <<<"$out" | head -1)
+        fail "whisper example failed to load: $msg"
+        return
+    fi
+    pass "whisper example is valid"
+}
+
+expect_whisper_reject() {
+    local label="$1" expr="$2" out cfg msg
+    cfg=$(mktemp)
+    yq "$expr" config/whisper.example.yaml > "$cfg"
+    if out=$(WHISPER_CONFIG="$cfg" LLAMA_CONFIG=config/llama.example.yaml "$DEPLOY" --render whisper 2>&1); then
+        fail "$label was accepted but should be rejected"
+    else
+        msg=$(head -1 <<<"$out" | sed 's/\x1b\[[0-9;]*m//g')
+        pass "$label rejected: $msg"
+    fi
+    rm -f "$cfg"
+}
+
+test_whisper_refuses_a_config_it_cannot_serve() {
+    echo "TEST: Whisper needs a model, an image and a port of its own"
+    expect_whisper_reject "missing model_file"         'del(.model_file)'
+    expect_whisper_reject "a model path that escapes"  '.model_file = "../etc/passwd"'
+    expect_whisper_reject "missing container_image"    'del(.container_image)'
+    expect_whisper_reject "the router's own port"      '.port = 8080'
+    expect_whisper_reject "an instance's port"         '.port = 8082'
+}
+
+test_whisper_is_published_on_loopback_only() {
+    echo "TEST: Whisper publishes one port, on loopback, and serves the transcription path"
+    local unit published
+    unit=$(render amd whisper)
+    grep -q -- '-p 127.0.0.1:8192:8192' <<<"$unit" || { fail "Whisper is not published on loopback 8192: $unit"; return; }
+    published=$(grep -c -- ' -p ' <<<"$unit")
+    [[ $published == 1 ]] || { fail "Whisper publishes more than one port"; return; }
+    grep -q -- '--inference-path /v1/audio/transcriptions' <<<"$unit" || { fail "Whisper does not serve /v1/audio/transcriptions"; return; }
+    pass "loopback only"
+}
+
+test_router_sends_transcription_to_whisper_behind_the_key() {
+    echo "TEST: the router sends /v1/audio/transcriptions to Whisper, after the same key check as the models"
+    local router block
+    router=$(render amd router)
+    block=$(sed -n '/location = \/v1\/audio\/transcriptions {/,/}/p' <<<"$router")
+    grep -q 'auth_request /_key_check;' <<<"$block" || { fail "transcription is not behind the key check: $block"; return; }
+    grep -q 'proxy_pass http://127.0.0.1:8192;' <<<"$block" || { fail "transcription does not reach Whisper: $block"; return; }
+    pass "transcription routed behind the key"
+}
+
+test_router_has_no_transcription_route_without_whisper() {
+    echo "TEST: a target with no Whisper config has no transcription route"
+    local router
+    router=$(WHISPER_CONFIG=/nonexistent/whisper.yaml render amd router)
+    if grep -q '/v1/audio/transcriptions' <<<"$router"; then
+        fail "the router routes transcription with no Whisper configured"
+        return
+    fi
+    pass "no route without Whisper"
+}
+
 test_example_documents_every_key() {
     echo "TEST: the example documents every key load_instance reads"
     local missing=() k
@@ -1074,6 +1140,11 @@ else
              test_example_config_is_valid \
              test_comfyui_example_is_valid \
              test_comfyui_refuses_an_unpinned_vtracer \
+             test_whisper_example_is_valid \
+             test_whisper_refuses_a_config_it_cannot_serve \
+             test_whisper_is_published_on_loopback_only \
+             test_router_sends_transcription_to_whisper_behind_the_key \
+             test_router_has_no_transcription_route_without_whisper \
              test_example_documents_every_key \
              test_remote_quoting_is_safe \
              test_agent_gate_fails_a_run_that_stopped_early \

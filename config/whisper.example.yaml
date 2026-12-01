@@ -1,0 +1,10 @@
+# Whisper configuration schema. The live target's config is config/whisper.yaml;
+# without that file the target runs no Whisper.
+#
+# One whisper.cpp server answers OpenAI's /v1/audio/transcriptions through the
+# router, behind the same key as the models.
+
+enabled: true               # false stops and disables it; make deploy converges either way
+port: 8192                  # published on loopback only; the router is the way in
+container_image: registry.example/whisper-cpp:tag
+model_file: ggml-large-v3-turbo.bin   # in runtime.models_dir, put there with `make add-model`

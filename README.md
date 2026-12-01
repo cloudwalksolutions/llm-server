@@ -228,6 +228,27 @@ make add-model REPO=org/repo MODEL=file.gguf
 make switch-model MODEL=file.gguf INSTANCE=name
 ```
 
+## Whisper
+
+`config/whisper.yaml` runs one [whisper.cpp](https://github.com/ggml-org/whisper.cpp) server on
+the GPU, and `enabled:` says whether it runs; `make deploy` converges it. The router serves it at
+OpenAI's `/v1/audio/transcriptions`, behind the same key as the models:
+
+```bash
+curl https://$LLM_HOST/v1/audio/transcriptions -H "Authorization: Bearer $LLAMA_API_KEY" \
+  -F file=@speech.wav -F response_format=verbose_json
+```
+
+Its answer is whisper.cpp's, not OpenAI's exactly: with `verbose_json`, the timed words are word
+pieces inside each segment (`segments[].words[]`), where a piece that begins with a space starts a
+new word. There is no top-level `words`.
+
+```bash
+make add-model REPO=ggerganov/whisper.cpp MODEL=ggml-large-v3-turbo.bin   # once, or to change model_file
+make deploy
+make verify           # transcribes tests/fixtures/audio/jfk.wav through the router
+```
+
 ## ComfyUI
 
 `config/comfyui.yaml` holds ComfyUI's settings and models, and `enabled:` says whether it

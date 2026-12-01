@@ -101,10 +101,28 @@ load_config() {
     done
 
     load_comfyui || return 1
+    load_whisper || return 1
     load_target
 
     export RUNTIME_ENGINE RUNTIME_GPU INSTANCES_DIR ROUTER_MAP CONFIG_FILE
     export MODELS_DIR UNIT_PATH RES_LIMIT_NOFILE RES_LIMIT_MEMLOCK
+}
+
+container_gpu_args() {
+    case "$RUNTIME_GPU" in
+        amd)
+            # shellcheck disable=SC1003
+            printf '%s' '        --device /dev/kfd \
+        --device /dev/dri \
+        --group-add video \
+        --security-opt seccomp=unconfined \'
+            ;;
+        nvidia)
+            # shellcheck disable=SC1003
+            printf '%s' '        --gpus all \'
+            ;;
+        *) ;;
+    esac
 }
 
 # Per-instance value, falling back to defaults.

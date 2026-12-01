@@ -9,6 +9,8 @@ source "$_LIB/validate.sh"
 source "$_LIB/config.sh"
 # shellcheck source=comfyui.sh
 source "$_LIB/comfyui.sh"
+# shellcheck source=whisper.sh
+source "$_LIB/whisper.sh"
 # shellcheck source=remote.sh
 source "$_LIB/remote.sh"
 # shellcheck source=live.sh

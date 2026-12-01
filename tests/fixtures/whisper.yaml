@@ -1,0 +1,4 @@
+enabled: true
+port: 8192
+container_image: registry.example/whisper-cpp:tag
+model_file: ggml-large-v3-turbo.bin

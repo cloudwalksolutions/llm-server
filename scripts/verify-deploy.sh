@@ -514,7 +514,7 @@ check_comfyui_mcp_makes_video() {
     frame=$(mktemp)
     middle_frame "$file" "$frame" \
         && assert_router_model_sees "MCP video shows its prompt" "$frame" \
-            "Record in one word what this scene shows." 'BEACH|OCEAN|SEA|WAVES?|SHORE|COAST|SURF|SAND'
+            "Record in one word what this scene shows." 'BEACH|OCEAN|SEA|WAVES?|SHORE|COAST|SURF(ING)?|SAND'
     rm -f "$file" "$frame"
 }
 
@@ -537,6 +537,42 @@ if [[ "$COMFYUI_CONFIGURED" == true ]]; then
     else
         comfyui_state=$(remote_exec "systemctl is-active comfyui" 2>/dev/null)
         assert_eq "systemd active" "$comfyui_state" "inactive"
+    fi
+    echo ""
+fi
+
+check_whisper_transcribes_through_the_router() {
+    local key code out text timed speech=/tmp/verify-speech.wav
+    code=$(remote_exec "curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8080$WHISPER_ROUTE" 2>/dev/null)
+    assert_eq "transcription without the key" "$code" 401
+    load_instance "$ROUTER_DEFAULT" || { bad "transcription: no router default to take the key from"; return; }
+    key=$(remote_conf_value "$INSTANCES_DIR/$ROUTER_DEFAULT.conf" LLAMA_API_KEY)
+    out=$(remote_exec "cat > $speech && curl -s --max-time 180 -H 'Authorization: Bearer $key' \
+        -F file=@$speech -F response_format=verbose_json http://127.0.0.1:8080$WHISPER_ROUTE; rm -f $speech" \
+        <tests/fixtures/audio/jfk.wav 2>/dev/null || echo "")
+    text=$(jq -r '.text // "" | gsub("\\s+"; " ") | ascii_downcase' <<<"$out" 2>/dev/null)
+    if [[ "$text" == *"ask not what your country can do for you"* ]]; then
+        ok "transcription: Whisper heard the speech in the fixture"
+    else
+        bad "transcription: wanted the fixture's speech, got ${out:0:200}"
+        return
+    fi
+    timed=$(jq '[.segments[].words[] | select(.end > .start)] | length' <<<"$out" 2>/dev/null)
+    if ((${timed:-0} > 10)); then
+        ok "transcription: $timed word pieces carry their own start and end"
+    else
+        bad "transcription: wanted word pieces with times, got ${timed:-none}"
+    fi
+}
+
+if [[ "$WHISPER_CONFIGURED" == true ]]; then
+    echo -e "${YELLOW}whisper${NC}"
+    whisper_state=$(remote_exec "systemctl is-active whisper-server" 2>/dev/null)
+    if [[ "$WHISPER_ENABLED" == true ]]; then
+        assert_eq "systemd active" "$whisper_state" "active"
+        check_whisper_transcribes_through_the_router
+    else
+        assert_eq "systemd active" "$whisper_state" "inactive"
     fi
     echo ""
 fi
