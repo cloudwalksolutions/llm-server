@@ -323,7 +323,11 @@ run_arm() {
     # shellcheck disable=SC2310
     if _ppl "-f /study/$corpus.txt -c $STUDY_CTX --chunks $STUDY_CHUNKS \
              -ctk $ctk -ctv $ctv $extra" > /tmp/.kvarm.$$ 2>&1; then
-        remote_exec "cat > $log" < /tmp/.kvarm.$$
+        # shellcheck disable=SC2310
+        if ! remote_exec "cat > $log" < /tmp/.kvarm.$$; then
+            echo -e "${RED}could not save the log to $log on the target${NC}"
+            rm -f /tmp/.kvarm.$$; return 1
+        fi
         if grep -q 'failed to open' /tmp/.kvarm.$$; then
             echo -e "${RED}could not write the KLD base (SELinux? disk?)${NC}"
             rm -f /tmp/.kvarm.$$; return 1

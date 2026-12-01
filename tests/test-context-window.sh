@@ -10,8 +10,7 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck disable=SC2164
-cd "$SCRIPT_DIR/.."
+cd "$SCRIPT_DIR/.." || exit 1
 
 # Sourced before the env resolution below so that explicit env still wins:
 # load_config sources .env itself. Failure is not fatal — this suite can point

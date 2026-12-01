@@ -28,8 +28,7 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck disable=SC2164
-cd "$SCRIPT_DIR/.."
+cd "$SCRIPT_DIR/.." || exit 1
 # shellcheck source=../scripts/lib/common.sh
 source scripts/lib/common.sh
 
@@ -164,8 +163,8 @@ check_instance() {
             got=$(_arg -md | sed 's|.*/||')
             assert_eq "draft_model -> live -md" \
                 "$got" "$INST_DRAFT_MODEL"
-            got=$(_arg --draft-max)
-            assert_eq "draft_max -> live --draft-max" \
+            got=$(_arg --spec-draft-n-max)
+            assert_eq "draft_max -> live --spec-draft-n-max" \
                 "$got" "$INST_DRAFT_MAX"
         fi
     fi

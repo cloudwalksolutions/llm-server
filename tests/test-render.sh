@@ -9,8 +9,7 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck disable=SC2164
-cd "$SCRIPT_DIR/.."
+cd "$SCRIPT_DIR/.." || exit 1
 # shellcheck source=scripts/lib/common.sh
 source scripts/lib/common.sh
 
@@ -511,6 +510,65 @@ test_a_new_file_takes_its_directorys_owner() {
     )
     [[ "$ran" == *"install -m 640 -o deployer -g deployers"* ]] || { fail "new file not given the directory's owner: $ran"; return; }
     pass "new file owned like its directory"
+}
+
+test_the_remote_suite_says_why_an_unreachable_server_fails() {
+    echo "TEST: tests/test-remote.sh against a closed port prints why it failed, not just a non-zero exit"
+    local here out rc=0 empty
+    here=$(pwd)
+    empty=$(mktemp -d)
+    out=$(cd "$empty" && LLM_ENDPOINT=http://127.0.0.1:1 "$here/tests/test-remote.sh" localhost KEY 2>&1) || rc=$?
+    rm -rf "$empty"
+    if ((rc != 0)) && [[ "$out" == *"Server not reachable"* ]]; then
+        pass "unreachable server reported"
+    else
+        fail "exit $rc, output: ${out:0:300}"
+    fi
+}
+
+test_the_remote_suite_fails_out_loud_on_a_non_json_reply() {
+    echo "TEST: tests/test-remote.sh prints FAIL when the chat endpoint answers with an HTML error page"
+    local here out rc=0 empty port server
+    here=$(pwd)
+    empty=$(mktemp -d)
+    port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+    python3 - "$port" <<'PY' &
+import http.server, sys
+class Gateway(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
+    def do_POST(self):
+        self.send_response(502); self.end_headers(); self.wfile.write(b"<html>Bad Gateway</html>")
+    def log_message(self, *args):
+        pass
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), Gateway).serve_forever()
+PY
+    server=$!
+    for _ in $(seq 50); do curl -s "http://127.0.0.1:$port/health" >/dev/null 2>&1 && break; sleep 0.1; done
+    out=$(cd "$empty" && LLM_ENDPOINT="http://127.0.0.1:$port" "$here/tests/test-remote.sh" localhost KEY 2>&1) || rc=$?
+    kill "$server" 2>/dev/null
+    wait "$server" 2>/dev/null
+    rm -rf "$empty"
+    if ((rc != 0)) && [[ "$out" == *"FAIL"*"No response"* ]]; then
+        pass "HTML reply reported as no response"
+    else
+        fail "exit $rc, output: ${out:0:400}"
+    fi
+}
+
+test_the_model_selection_suite_says_why_it_failed() {
+    echo "TEST: tests/test-model-selection.sh against a closed port prints FAIL, not just a non-zero exit"
+    local out rc=0 tree
+    tree=$(mktemp -d)
+    mkdir -p "$tree/tests"
+    cp tests/test-model-selection.sh "$tree/tests/"
+    out=$(LLM_HOST=localhost LLM_ENDPOINT=http://127.0.0.1:1 "$tree/tests/test-model-selection.sh" test_api_lists_models 2>&1) || rc=$?
+    rm -rf "$tree"
+    if ((rc != 0)) && [[ "$out" == *"FAIL"* ]]; then
+        pass "unreachable server reported"
+    else
+        fail "exit $rc, output: ${out:0:300}"
+    fi
 }
 
 test_a_local_address_is_local_under_pipefail() {
@@ -1034,6 +1092,9 @@ else
              test_a_failed_check_is_not_an_absent_file \
              test_a_failing_yq_fails_the_load \
              test_a_local_address_is_local_under_pipefail \
+             test_the_remote_suite_says_why_an_unreachable_server_fails \
+             test_the_remote_suite_fails_out_loud_on_a_non_json_reply \
+             test_the_model_selection_suite_says_why_it_failed \
              test_router_has_a_backend_for_every_instance \
              test_router_refuses_a_default_that_is_not_an_instance \
              test_comfyui_is_published_on_loopback_only \
