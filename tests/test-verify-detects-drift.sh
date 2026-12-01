@@ -18,6 +18,7 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck disable=SC2164
 cd "$SCRIPT_DIR/.."
 # shellcheck source=../scripts/lib/common.sh
 source scripts/lib/common.sh
@@ -40,7 +41,8 @@ fail() { echo -e "${RED}FAIL${NC}: $*"; FAILED=$((FAILED + 1)); }
 
 load_config "$REAL_CONFIG" >/dev/null 2>&1 || {
     echo -e "${RED}cannot load $REAL_CONFIG${NC}" >&2; exit 1; }
-[[ "$(yq ".instances | has(\"$INSTANCE\")" "$REAL_CONFIG")" == true ]] || {
+HAS_INSTANCE=$(yq ".instances | has(\"$INSTANCE\")" "$REAL_CONFIG")
+[[ "$HAS_INSTANCE" == true ]] || {
     echo -e "${RED}$INSTANCE is not an instance in $REAL_CONFIG; set DRIFT_INSTANCE to one that is${NC}" >&2; exit 1; }
 test_ssh || { echo -e "${RED}cannot reach the target${NC}" >&2; exit 1; }
 
@@ -61,10 +63,13 @@ run_verify() {
 # verify would be "detecting" drift that isn't there.
 test_verify_passes_when_config_matches_target() {
     echo "TEST: verify passes against an accurate config"
+    local passed
     if run_verify "$BASE"; then
-        pass "accurate config verifies clean ($(grep -oE '[0-9]+ passed' <<<"$VERIFY_OUT" | head -1))"
+        passed=$(grep -oE '[0-9]+ passed' <<<"$VERIFY_OUT" | head -1)
+        pass "accurate config verifies clean ($passed)"
     else
         fail "verify failed on an accurate config — the control is broken"
+        # shellcheck disable=SC2001
         sed 's/\x1b\[[0-9;]*m//g' <<<"$VERIFY_OUT" | grep -E '^\s+FAIL' | head -5
     fi
 }
@@ -72,7 +77,7 @@ test_verify_passes_when_config_matches_target() {
 # Each mutation is a real drift shape: someone edited llama.yaml and did not
 # deploy, or a deploy half-applied.
 expect_drift_detected() {
-    local label="$1" expr="$2" want_signal="$3"
+    local label="$1" expr="$2" want_signal="$3" clean
     MUT=$(mktemp)
     yq "$expr" "$BASE" > "$MUT"
 
@@ -82,8 +87,11 @@ expect_drift_detected() {
     fi
     # Failing for the right reason matters — a config so broken it cannot load
     # would also be non-zero, and would prove nothing about drift detection.
-    if ! grep -qE "FAIL.*$want_signal" <<<"$(sed 's/\x1b\[[0-9;]*m//g' <<<"$VERIFY_OUT")"; then
+    # shellcheck disable=SC2001
+    clean=$(sed 's/\x1b\[[0-9;]*m//g' <<<"$VERIFY_OUT")
+    if ! grep -qE "FAIL.*$want_signal" <<<"$clean"; then
         fail "$label: verify failed, but not on '$want_signal'"
+        # shellcheck disable=SC2001
         sed 's/\x1b\[[0-9;]*m//g' <<<"$VERIFY_OUT" | grep -E '^\s+FAIL' | head -3
         rm -f "$MUT"; return
     fi

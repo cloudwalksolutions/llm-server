@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -uo pipefail
+# shellcheck disable=SC2164
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source scripts/lib/agent-judge.sh
 
@@ -7,9 +8,9 @@ PASSED=0 FAILED=0
 WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
 
 frame()   { printf 'data: %s\n' "$1"; }
-content() { frame "$(jq -nc --arg c "$1" '{choices:[{delta:{content:$c}}]}')"; }
-call()    { frame "$(jq -nc --argjson i "$1" --arg n "$2" --arg a "$3" \
-                '{choices:[{delta:{tool_calls:[{index:$i,function:{name:$n,arguments:$a}}]}}]}')"; }
+content() { local f; f=$(jq -nc --arg c "$1" '{choices:[{delta:{content:$c}}]}'); frame "$f"; }
+call()    { local f; f=$(jq -nc --argjson i "$1" --arg n "$2" --arg a "$3" \
+                '{choices:[{delta:{tool_calls:[{index:$i,function:{name:$n,arguments:$a}}]}}]}'); frame "$f"; }
 finish()  { frame "{\"choices\":[{\"delta\":{},\"finish_reason\":\"$1\"}]}"; }
 
 expect_verdict() {
@@ -27,49 +28,49 @@ lookup='{"expect":"tool_call","tools":["get_customers"],"required_args":["query"
 resolve='{"expect":"tool_call","tools":["get_customers","get_users"]}'
 answer='{"expect":"content"}'
 
-expect_verdict "the expected tool with its required args passes" ok "$lookup" \
-    < <(call 0 get_customers '{"query":'; call 0 "" '"acme"}'; finish tool_calls)
+stream=$(call 0 get_customers '{"query":'; call 0 "" '"acme"}'; finish tool_calls)
+expect_verdict "the expected tool with its required args passes" ok "$lookup" <<<"$stream"
 
-expect_verdict "an answer where a tool was needed is a missing call" missing "$lookup" \
-    < <(content "Acme is a customer."; finish stop)
+stream=$(content "Acme is a customer."; finish stop)
+expect_verdict "an answer where a tool was needed is a missing call" missing "$lookup" <<<"$stream"
 
-expect_verdict "calling a different tool is the wrong tool" wrong_tool "$lookup" \
-    < <(call 0 get_users '{"query":"acme"}'; finish tool_calls)
+stream=$(call 0 get_users '{"query":"acme"}'; finish tool_calls)
+expect_verdict "calling a different tool is the wrong tool" wrong_tool "$lookup" <<<"$stream"
 
-expect_verdict "a call without a required arg fails the schema" schema "$lookup" \
-    < <(call 0 get_customers '{"id":1}'; finish tool_calls)
+stream=$(call 0 get_customers '{"id":1}'; finish tool_calls)
+expect_verdict "a call without a required arg fails the schema" schema "$lookup" <<<"$stream"
 
-expect_verdict "a turn needing two tools passes when both are called" ok "$resolve" \
-    < <(call 0 get_customers '{"q":"a"}'; call 1 get_users '{"q":"a"}'; finish tool_calls)
+stream=$(call 0 get_customers '{"q":"a"}'; call 1 get_users '{"q":"a"}'; finish tool_calls)
+expect_verdict "a turn needing two tools passes when both are called" ok "$resolve" <<<"$stream"
 
-expect_verdict "calling one of them first is a step an agent loop finishes" ok "$resolve" \
-    < <(call 0 get_customers '{"q":"a"}'; finish tool_calls)
+stream=$(call 0 get_customers '{"q":"a"}'; finish tool_calls)
+expect_verdict "calling one of them first is a step an agent loop finishes" ok "$resolve" <<<"$stream"
 
-expect_verdict "a tool call on a turn that needed an answer is unexpected" unexpected_call "$answer" \
-    < <(call 0 get_customers '{"query":"acme"}'; finish tool_calls)
+stream=$(call 0 get_customers '{"query":"acme"}'; finish tool_calls)
+expect_verdict "a tool call on a turn that needed an answer is unexpected" unexpected_call "$answer" <<<"$stream"
 
-expect_verdict "an answer on an answer turn passes" ok "$answer" \
-    < <(content "Here is the summary."; finish stop)
+stream=$(content "Here is the summary."; finish stop)
+expect_verdict "an answer on an answer turn passes" ok "$answer" <<<"$stream"
 
 recall='{"expect":"content","expect_contains":["ACME-4821","Port 5432"]}'
 
-expect_verdict "an answer missing an expected fact is a wrong answer" wrong_answer "$recall" \
-    < <(content "The ticket is ACME-4821."; finish stop)
+stream=$(content "The ticket is ACME-4821."; finish stop)
+expect_verdict "an answer missing an expected fact is a wrong answer" wrong_answer "$recall" <<<"$stream"
 
-expect_verdict "expected facts match regardless of case and spacing" ok "$recall" \
-    < <(content "acme-4821 is blocked on port
+stream=$(content "acme-4821 is blocked on port
 5432."; finish stop)
+expect_verdict "expected facts match regardless of case and spacing" ok "$recall" <<<"$stream"
 
 ticket='{"expect":"tool_call","tools":["get_users","jira_get_issue"],"args_match":{"key":"ACME-4821"}}'
 
-expect_verdict "a call with the wrong argument value is wrong args" wrong_args "$ticket" \
-    < <(call 0 jira_get_issue '{"key":"ACME-4812"}'; finish tool_calls)
+stream=$(call 0 jira_get_issue '{"key":"ACME-4812"}'; finish tool_calls)
+expect_verdict "a call with the wrong argument value is wrong args" wrong_args "$ticket" <<<"$stream"
 
-expect_verdict "an argument that merely contains the expected value is wrong args" wrong_args "$ticket" \
-    < <(call 0 jira_get_issue '{"key":"ACME-48210"}'; finish tool_calls)
+stream=$(call 0 jira_get_issue '{"key":"ACME-48210"}'; finish tool_calls)
+expect_verdict "an argument that merely contains the expected value is wrong args" wrong_args "$ticket" <<<"$stream"
 
-expect_verdict "the matching call may come after another" ok "$ticket" \
-    < <(call 0 get_users '{"q":"a"}'; call 1 jira_get_issue '{"key":"ACME-4821","fields":"status"}'; finish tool_calls)
+stream=$(call 0 get_users '{"q":"a"}'; call 1 jira_get_issue '{"key":"ACME-4821","fields":"status"}'; finish tool_calls)
+expect_verdict "the matching call may come after another" ok "$ticket" <<<"$stream"
 
 echo ""
 echo "$PASSED passed, $FAILED failed"

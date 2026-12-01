@@ -19,7 +19,9 @@ if [[ -z "$REPO" || -z "$MODEL_FILE" ]]; then
 fi
 
 echo -e "${CYAN}[1/5]${NC} Config loaded, connecting to remote..."
+# shellcheck disable=SC2310
 load_config || exit 1
+# shellcheck disable=SC2310
 test_ssh || { echo -e "${RED}Connection failed${NC}"; exit 1; }
 
 echo -e "${CYAN}[2/5]${NC} Resolving $REPO@$REVISION..."
@@ -31,12 +33,14 @@ EXPECTED=$(curl -sf "$API/tree/$COMMIT?recursive=true" \
 [[ -n "$EXPECTED" ]] || { echo -e "${RED}$MODEL_FILE has no published sha256 at $COMMIT${NC}"; exit 1; }
 echo "  commit $COMMIT, sha256 $EXPECTED"
 
+# shellcheck disable=SC2310
 if ! remote_exec "command -v hf >/dev/null 2>&1"; then
     echo -e "${RED}Error: 'hf' CLI not found on remote${NC}"
     echo "Run the install script to set up the remote server first"
     exit 1
 fi
 
+# shellcheck disable=SC2310
 if ! remote_exec "test -f '$MODELS_DIR/$MODEL_FILE'"; then
     echo -e "${CYAN}[3/5]${NC} Downloading $MODEL_FILE..."
     remote_exec "HF_HUB_CACHE='$MODELS_DIR/.cache' hf download '$REPO' '$MODEL_FILE' --revision '$COMMIT' --local-dir '$MODELS_DIR'"

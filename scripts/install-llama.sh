@@ -598,7 +598,7 @@ main() {
 
     # Offer to run tests
     echo ""
-    read -p "Run tests? (Y/n): " run_tests
+    read -r -p "Run tests? (Y/n): " run_tests
     if [[ ! "$run_tests" =~ ^[Nn] ]]; then
         echo ""
         # Local first, against this box's own port. test-local.sh used to do this;

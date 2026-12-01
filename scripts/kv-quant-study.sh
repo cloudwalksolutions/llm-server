@@ -63,6 +63,7 @@ cd "$SCRIPT_DIR/.."
 # shellcheck source=lib/common.sh
 source "$SCRIPT_DIR/lib/common.sh"
 
+# shellcheck disable=SC2310
 load_config "${LLAMA_CONFIG:-config/llama.yaml}" || exit 1
 
 # The instance whose model and API key we borrow. Any instance serving the model
@@ -106,6 +107,7 @@ case "${1:-}" in
     *) echo "Unknown option: $1" >&2; exit 2 ;;
 esac
 
+# shellcheck disable=SC2310
 load_instance "$STUDY_INSTANCE" >/dev/null || {
     echo -e "${RED}no such instance: $STUDY_INSTANCE${NC}" >&2; exit 1; }
 MODEL_FILE="$INST_MODEL_FILE"
@@ -170,12 +172,13 @@ build_prose() {
 # hide the effect.
 build_tools() {
     echo -e "${CYAN}tools${NC}: agent turns via /apply-template on :$PORT"
-    local key body prompt out i=0 have=0
+    local key body q_body prompt out i=0 have=0
     key=$(remote_conf_value "$INSTANCES_DIR/$STUDY_INSTANCE.conf" LLAMA_API_KEY)
     [[ -n "$key" ]] || { echo -e "${RED}could not read the API key${NC}" >&2; return 1; }
 
     # Tool-result bodies are sliced from the prose corpus, so it has to exist
     # first. CORPORA is ordered to make that true, but say so rather than rely on it.
+    # shellcheck disable=SC2310
     remote_exec "test -s $STUDY_DIR/prose.txt" || build_prose
 
     out=$(mktemp)
@@ -184,8 +187,9 @@ build_tools() {
     # ours.
     while ((have < CORPUS_BUILD_BYTES)); do
         body=$(_tool_session_json "$i")
+        q_body=$(_shq "$body")
         prompt=$(remote_exec "curl -s --max-time 60 -H 'Authorization: Bearer $key' \
-            -H 'Content-Type: application/json' -d $(_shq "$body") \
+            -H 'Content-Type: application/json' -d $q_body \
             http://127.0.0.1:$PORT/apply-template" | jq -r '.prompt // empty')
         if [[ -z "$prompt" ]]; then
             echo -e "\n${RED}/apply-template returned nothing for session $i${NC}" >&2
@@ -288,6 +292,7 @@ _prose_slice() {
 
 corpus_stats() {
     echo -e "\n${YELLOW}corpora${NC}"
+    # shellcheck disable=SC2310
     remote_exec "cd $STUDY_DIR && for f in prose.txt tools.txt; do
         [ -f \$f ] && printf '  %-10s %8d bytes  md5 %s\n' \$f \$(wc -c < \$f) \$(md5sum \$f | cut -c1-12)
     done" || true
@@ -301,6 +306,7 @@ run_arm() {
     # Resume rather than restart. Arms are deterministic and the base arm alone
     # writes ~19 GiB, so re-running completed work costs a lot and proves nothing.
     # A log counts as complete only if it contains a finished report.
+    # shellcheck disable=SC2310
     if [[ "${STUDY_FORCE:-0}" != "1" ]] \
        && remote_exec "grep -qE 'Final estimate|Mean    KLD' $log 2>/dev/null"; then
         printf '  %-6s %-5s/%-5s %s\n' "$corpus" "$ctk" "$ctv" "$(echo -e "${GREEN}cached${NC}")"
@@ -314,6 +320,7 @@ run_arm() {
     fi
 
     printf '  %-6s %-5s/%-5s ' "$corpus" "$ctk" "$ctv"
+    # shellcheck disable=SC2310
     if _ppl "-f /study/$corpus.txt -c $STUDY_CTX --chunks $STUDY_CHUNKS \
              -ctk $ctk -ctv $ctv $extra" > /tmp/.kvarm.$$ 2>&1; then
         remote_exec "cat > $log" < /tmp/.kvarm.$$
@@ -349,18 +356,21 @@ _num() {
 parse_arm() {
     local corpus="$1" arm="$2" log
     log=$(mktemp)
+    # shellcheck disable=SC2310
     remote_exec "cat $STUDY_DIR/$corpus.$arm.log 2>/dev/null" > "$log" || true
 
     if [[ "$arm" == "base" ]]; then
+        # shellcheck disable=SC2310
         printf '%s|%s|%s|%s|%s|%s|%s\n' "$corpus" "$arm" \
-            "$(_num "$log" 'Final estimate: PPL')" "-" "-" "-" "100.000"
+            "$(_num "$log" 'Final estimate: PPL' || true)" "-" "-" "-" "100.000"
     else
+        # shellcheck disable=SC2310
         printf '%s|%s|%s|%s|%s|%s|%s\n' "$corpus" "$arm" \
-            "$(_num "$log" 'Mean PPL(Q) ')" \
-            "$(_num "$log" 'Mean    KLD')" \
-            "$(_num "$log" '99.0%   KLD')" \
-            "$(_num "$log" '99.9%   KLD')" \
-            "$(_num "$log" 'Same top p')"
+            "$(_num "$log" 'Mean PPL(Q) ' || true)" \
+            "$(_num "$log" 'Mean    KLD' || true)" \
+            "$(_num "$log" '99.0%   KLD' || true)" \
+            "$(_num "$log" '99.9%   KLD' || true)" \
+            "$(_num "$log" 'Same top p' || true)"
     fi
     rm -f "$log"
 }
@@ -377,6 +387,7 @@ run_bench() {
     out=$(mktemp); err=$(mktemp)
     for spec in "${ARMS[@]}"; do
         read -r arm ctk ctv <<<"$spec"
+        # shellcheck disable=SC2310
         _bench "-ctk $ctk -ctv $ctv -p 2048 -b 2048 -ub 2048 -n 0 -r 1 -d $BENCH_DEPTHS -o jsonl" \
             > "$out" 2> "$err" || { echo "  $arm $ctk/$ctv failed:"; tail -3 "$err" | sed 's/^/    /'; }
         jq -r --arg arm "$arm" --arg kv "$ctk/$ctv" \
@@ -388,7 +399,8 @@ run_bench() {
 
 # ── Report ────────────────────────────────────────────────────────────────────
 write_report() {
-    local rows=() spec arm ctk ctv corpus
+    local rows=() spec arm ctk ctv corpus generated
+    generated=$(date -u +%Y-%m-%dT%H:%MZ)
     for corpus in "${CORPORA[@]}"; do
         for spec in "${ARMS[@]}"; do
             read -r arm ctk ctv <<<"$spec"
@@ -399,7 +411,7 @@ write_report() {
     {
         echo "# What KV cache quantization costs ${MODEL_FILE%.gguf} on this target"
         echo ""
-        echo "Generated by \`scripts/kv-quant-study.sh\` on $(date -u +%Y-%m-%dT%H:%MZ)."
+        echo "Generated by \`scripts/kv-quant-study.sh\` on $generated."
         echo "This file replaces asserted numbers with measured ones. Do not edit by hand;"
         echo "re-run the script."
         echo ""
@@ -423,6 +435,7 @@ write_report() {
         local r
         for r in "${rows[@]}"; do
             IFS='|' read -r c a ppl mk k99 k999 stp ck cv <<<"$r"
+            # shellcheck disable=SC2016
             printf '| %s | `%s` | %s | %s | %s | %s | %s | %s | %s%% |\n' \
                 "$c" "$a" "$ck" "$cv" "${ppl:--}" "${mk:--}" "${k99:--}" "${k999:--}" "${stp:--}"
         done
@@ -488,7 +501,8 @@ model_gib() {
 }
 
 # The model, its KV at this context, and room for compute buffers.
-study_need_gib() { echo $(( $(model_gib) + 6 )); }
+# shellcheck disable=SC2310
+study_need_gib() { echo $(( $(model_gib || true) + 6 )); }
 
 refuse_unless_it_fits() {
     local need free
@@ -514,6 +528,7 @@ show_plan() {
     echo "  GPU:   ~$need GiB (the model, its KV at this context, compute buffers)"
     echo ""
     echo -e "${YELLOW}target headroom${NC}"
+    # shellcheck disable=SC2310
     remote_exec "df -h --output=avail $STUDY_DIR 2>/dev/null | tail -1 | xargs echo '  disk free:'" || \
         remote_exec "df -h --output=avail /opt 2>/dev/null | tail -1 | xargs echo '  disk free (/opt):'"
     echo "  GTT free: $free GiB"
@@ -537,12 +552,14 @@ case "$MODE" in
         echo -e "${GREEN}done${NC}"
         ;;
     corpora)
+        # shellcheck disable=SC2310
         test_ssh || { echo -e "${RED}cannot reach target${NC}" >&2; exit 1; }
         build_prose
         build_tools
         corpus_stats
         ;;
     bench)
+        # shellcheck disable=SC2310
         test_ssh || { echo -e "${RED}cannot reach target${NC}" >&2; exit 1; }
         refuse_unless_it_fits
         run_bench
@@ -551,10 +568,12 @@ case "$MODE" in
         # Rebuild the report from logs already on the target. Useful when the
         # arms are fine but the parsing or presentation changed — re-running arms
         # to fix a table would cost ~45 minutes and change none of the data.
+        # shellcheck disable=SC2310
         test_ssh || { echo -e "${RED}cannot reach target${NC}" >&2; exit 1; }
         write_report
         ;;
     run)
+        # shellcheck disable=SC2310
         test_ssh || { echo -e "${RED}cannot reach target${NC}" >&2; exit 1; }
         echo -e "${BLUE}KV quantization study${NC} — $MODEL_FILE on $REMOTE_HOST\n"
         refuse_unless_it_fits
@@ -564,12 +583,14 @@ case "$MODE" in
         # processes fewer chunks rather than erroring — so two arms would be
         # measured over different amounts of text with nothing saying so.
         for c in "${CORPORA[@]}"; do
+            # shellcheck disable=SC2310
             if remote_exec "test -f $STUDY_DIR/$c.txt && [ \$(wc -c < $STUDY_DIR/$c.txt) -ge $CORPUS_MIN_BYTES ]"; then
                 echo -e "  ${GREEN}reusing${NC} $c.txt"
             else
                 case "$c" in
                     prose) build_prose ;;
                     tools) build_tools ;;
+                    *) ;;
                 esac
             fi
         done
@@ -579,6 +600,7 @@ case "$MODE" in
         for corpus in "${CORPORA[@]}"; do
             for spec in "${ARMS[@]}"; do
                 read -r arm ctk ctv <<<"$spec"
+                # shellcheck disable=SC2310
                 run_arm "$corpus" "$arm" "$ctk" "$ctv" || exit 1
             done
         done
@@ -588,4 +610,5 @@ case "$MODE" in
         echo -e "Timing guard (needs a quiet target): ${BLUE}./scripts/kv-quant-study.sh --bench${NC}"
         echo -e "Reclaim ~$((KLD_GIB * ${#CORPORA[@]})) GiB when done:   ${BLUE}./scripts/kv-quant-study.sh --clean${NC}"
         ;;
+    *) ;;
 esac

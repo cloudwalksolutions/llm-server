@@ -35,7 +35,7 @@ if [[ -z "$HOST" && -f /etc/cloudflared/config.yml ]]; then
     HOST=$(grep 'hostname:' /etc/cloudflared/config.yml | head -1 | awk '{print $3}')
 fi
 if [[ -z "$HOST" && -t 0 ]]; then
-    read -p "Hostname (e.g. llm.example.com): " HOST
+    read -r -p "Hostname (e.g. llm.example.com): " HOST
 fi
 if [[ -z "$HOST" ]]; then
     echo -e "${RED}FAIL${NC}: No hostname provided"
@@ -48,6 +48,7 @@ if [[ $# -ge 2 ]]; then
 else
     API_KEY="${LLAMA_API_KEY:-}"
     if [[ -z "$API_KEY" && -t 0 ]]; then
+        # shellcheck disable=SC2162
         read -p "API key (leave empty for no auth): " API_KEY
     fi
 fi
@@ -76,7 +77,8 @@ health=$(curl -s -o /dev/null -w "%{http_code}" "$ENDPOINT/health" 2>/dev/null)
 if [[ "$health" != "200" ]]; then
     echo -e "${RED}FAIL${NC}: Server not reachable (HTTP $health)"
     echo ""
-    echo -e "  DNS resolves: ${YELLOW}$(host "$HOST" 2>/dev/null | head -1 || echo 'FAIL')${NC}"
+    dns=$(host "$HOST" 2>/dev/null | head -1 || echo 'FAIL')
+    echo -e "  DNS resolves: ${YELLOW}$dns${NC}"
     exit 1
 fi
 echo -e "Health: ${GREEN}OK${NC}"
@@ -99,8 +101,10 @@ if command -v jq &>/dev/null; then
     if [[ -n "$response" ]]; then
         echo -e "Response: ${GREEN}$response${NC}"
         echo ""
-        echo -e "Model:  $(echo "$result" | jq -r '.model // "unknown"')"
-        echo -e "Tokens: $(echo "$result" | jq -r '(.usage.prompt_tokens // 0) + (.usage.completion_tokens // 0)')"
+        model=$(echo "$result" | jq -r '.model // "unknown"')
+        echo -e "Model:  $model"
+        tokens=$(echo "$result" | jq -r '(.usage.prompt_tokens // 0) + (.usage.completion_tokens // 0)')
+        echo -e "Tokens: $tokens"
     else
         echo -e "${RED}FAIL${NC}: No response from server"
         echo "$result" | jq . 2>/dev/null || echo "$result"

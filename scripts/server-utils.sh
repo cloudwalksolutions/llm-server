@@ -16,6 +16,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib/common.sh"
 
+# shellcheck disable=SC2310
 load_config || exit 1
 
 # Resolve the instance list for a command into the TARGETS array: an explicit
@@ -54,13 +55,16 @@ show_config() {
     echo -e "  User: $REMOTE_USER"
     echo -e "  Instances dir: $INSTANCES_DIR\n"
 
+    # shellcheck disable=SC2310
     _targets "${1:-}" || return 1
-    local name
+    local name conf
     for name in "${TARGETS[@]}"; do
-        echo -e "${YELLOW}📝 $name${NC} ($(_conf_of "$name"))"
+        conf=$(_conf_of "$name")
+        echo -e "${YELLOW}📝 $name${NC} ($conf)"
         # The key is redacted rather than omitted: seeing that it is SET matters
         # when debugging a 401, seeing its value never does.
-        remote_exec "sed 's/^LLAMA_API_KEY=.*/LLAMA_API_KEY=<redacted>/' $(_conf_of "$name") 2>/dev/null" \
+        # shellcheck disable=SC2310
+        remote_exec "sed 's/^LLAMA_API_KEY=.*/LLAMA_API_KEY=<redacted>/' $conf 2>/dev/null" \
             | sed 's/^/  /' || echo "  ❌ Unable to read config"
         echo ""
     done
@@ -69,20 +73,22 @@ show_config() {
 # One instance's runtime picture, all of it read from the server rather than
 # inferred from config.
 _status_one() {
-    local name="$1" unit conf key port props slots metrics
+    local name="$1" unit conf key port props slots metrics active enabled restarts peak window cmdline
     unit=$(_unit_of "$name")
     conf=$(_conf_of "$name")
 
     echo -e "${YELLOW}▸ $name${NC}"
-    printf '  unit:     %s (%s, %s)\n' \
-        "$unit" \
-        "$(remote_exec "systemctl is-active $unit" 2>/dev/null || echo unknown)" \
-        "$(remote_exec "systemctl is-enabled $unit" 2>/dev/null || echo unknown)"
+    # shellcheck disable=SC2310
+    active=$(remote_exec "systemctl is-active $unit" 2>/dev/null || echo unknown)
+    # shellcheck disable=SC2310
+    enabled=$(remote_exec "systemctl is-enabled $unit" 2>/dev/null || echo unknown)
+    printf '  unit:     %s (%s, %s)\n' "$unit" "$active" "$enabled"
 
     # Restart count is the tell for a crash loop that a bare is-active hides:
     # Restart=always means a looping unit reports "active" between attempts.
-    printf '  restarts: %s\n' \
-        "$(remote_exec "systemctl show -p NRestarts --value $unit" 2>/dev/null || echo '?')"
+    # shellcheck disable=SC2310
+    restarts=$(remote_exec "systemctl show -p NRestarts --value $unit" 2>/dev/null || echo '?')
+    printf '  restarts: %s\n' "$restarts"
 
     # remote_conf_value takes (file, key, default). Passing the key as the first
     # argument — as this script used to — reads a file named LLAMA_API_KEY, which
@@ -95,44 +101,56 @@ _status_one() {
         return
     fi
 
+    # shellcheck disable=SC2310
     props=$(remote_exec "curl -sf --max-time 10 -H 'Authorization: Bearer $key' http://127.0.0.1:$port/props" 2>/dev/null || echo "")
     if [[ -n "$props" ]]; then
-        printf '  build:    %s\n' "$(jq -r '.build_info // "?"' <<<"$props")"
+        printf '  build:    %s\n' "$(jq -r '.build_info // "?"' <<<"$props" || true)"
         printf '  window:   %s tokens/request across %s slots\n' \
-            "$(jq -r '.default_generation_settings.n_ctx // "?"' <<<"$props")" \
-            "$(jq -r '.total_slots // "?"' <<<"$props")"
+            "$(jq -r '.default_generation_settings.n_ctx // "?"' <<<"$props" || true)" \
+            "$(jq -r '.total_slots // "?"' <<<"$props" || true)"
     else
         echo -e "  ${RED}/props unreachable on 127.0.0.1:$port${NC}"
     fi
 
+    # shellcheck disable=SC2310
     slots=$(remote_exec "curl -sf --max-time 10 -H 'Authorization: Bearer $key' http://127.0.0.1:$port/slots" 2>/dev/null || echo "")
     if [[ -n "$slots" ]] && jq -e 'type == "array"' <<<"$slots" >/dev/null 2>&1; then
         printf '  slots:    %s total, %s processing\n' \
-            "$(jq -r 'length' <<<"$slots")" \
-            "$(jq -r '[.[] | select(.is_processing)] | length' <<<"$slots")"
+            "$(jq -r 'length' <<<"$slots" || true)" \
+            "$(jq -r '[.[] | select(.is_processing)] | length' <<<"$slots" || true)"
     fi
 
+    # shellcheck disable=SC2310
     metrics=$(remote_exec "curl -sf --max-time 10 -H 'Authorization: Bearer $key' http://127.0.0.1:$port/metrics" 2>/dev/null || echo "")
     if [[ -n "$metrics" ]]; then
         _m() { grep -m1 "^llamacpp:$1 " <<<"$metrics" | awk '{print $2}'; }
-        printf '  tokens:   %s prompt, %s generated\n' "$(_m prompt_tokens_total)" "$(_m tokens_predicted_total)"
-        printf '  rate:     %s prompt t/s, %s gen t/s\n' "$(_m prompt_tokens_seconds)" "$(_m predicted_tokens_seconds)"
+        # shellcheck disable=SC2310
+        printf '  tokens:   %s prompt, %s generated\n' "$(_m prompt_tokens_total || true)" "$(_m tokens_predicted_total || true)"
+        # shellcheck disable=SC2310
+        printf '  rate:     %s prompt t/s, %s gen t/s\n' "$(_m prompt_tokens_seconds || true)" "$(_m predicted_tokens_seconds || true)"
         # Non-zero deferred means requests are queueing for a free slot — the
         # number to watch after changing parallel_slots.
-        printf '  queue:    %s processing, %s deferred\n' "$(_m requests_processing)" "$(_m requests_deferred)"
+        # shellcheck disable=SC2310
+        printf '  queue:    %s processing, %s deferred\n' "$(_m requests_processing || true)" "$(_m requests_deferred || true)"
         # There is no kv_cache_usage_ratio metric: it was removed upstream and
         # the request to restore it was closed as not-planned (llama.cpp #23632).
         # n_tokens_max is the high-water mark of context actually observed, which
         # is the closest available signal for context pressure.
-        printf '  ctx peak: %s tokens seen (of %s/request)\n' \
-            "$(_m n_tokens_max)" "$(jq -r '.default_generation_settings.n_ctx // "?"' <<<"${props:-\{\}}" 2>/dev/null || echo '?')"
+        # shellcheck disable=SC2310
+        peak=$(_m n_tokens_max || true)
+        window=$(jq -r '.default_generation_settings.n_ctx // "?"' <<<"${props:-\{\}}" 2>/dev/null || echo '?')
+        printf '  ctx peak: %s tokens seen (of %s/request)\n' "$peak" "$window"
+        # shellcheck disable=SC2310
         printf '  batching: %s busy slots per decode over %s decodes\n' \
-            "$(_m n_busy_slots_per_decode)" "$(_m n_decode_total)"
+            "$(_m n_busy_slots_per_decode || true)" "$(_m n_decode_total || true)"
     else
         echo -e "  ${YELLOW}/metrics unreachable (is --metrics still in the unit?)${NC}"
     fi
 
-    printf '  flash-at: %s\n' "$(flash_attn_state "$(live_cmdline "$unit")")"
+    # shellcheck disable=SC2310
+    cmdline=$(live_cmdline "$unit" || true)
+    # shellcheck disable=SC2310
+    printf '  flash-at: %s\n' "$(flash_attn_state "$cmdline" || true)"
     echo ""
 }
 
@@ -140,6 +158,7 @@ show_status() {
     echo -e "${BLUE}🖥️  LLM Server Status${NC}"
     echo -e "${BLUE}===================${NC}"
     echo -e "  $REMOTE_USER@$REMOTE_HOST ($RUNTIME_ENGINE/$RUNTIME_GPU)\n"
+    # shellcheck disable=SC2310
     _targets "${1:-}" || return 1
     local name
     for name in "${TARGETS[@]}"; do
@@ -157,16 +176,20 @@ ssh_in() {
 }
 
 show_logs() {
+    # shellcheck disable=SC2310
     _targets "${1:-}" || return 1
-    local name
+    local name unit
     for name in "${TARGETS[@]}"; do
-        echo -e "${YELLOW}▸ $(_unit_of "$name")${NC}"
-        remote_exec "journalctl -u $(_unit_of "$name") -n 50 --no-pager" || true
+        unit=$(_unit_of "$name")
+        echo -e "${YELLOW}▸ $unit${NC}"
+        # shellcheck disable=SC2310
+        remote_exec "journalctl -u $unit -n 50 --no-pager" || true
         echo ""
     done
 }
 
 follow_logs() {
+    # shellcheck disable=SC2310
     _targets "${1:-}" || return 1
     local -a units=()
     local name
@@ -178,21 +201,25 @@ follow_logs() {
 }
 
 _service_ctl() {
-    local action="$1" label="$2" only="${3:-}" name unit rc=0
+    local action="$1" label="$2" only="${3:-}" name unit rc=0 active enabled
+    # shellcheck disable=SC2310
     _targets "$only" || return 1
     for name in "${TARGETS[@]}"; do
         unit=$(_unit_of "$name")
         echo -e "${BLUE}${label} $unit...${NC}"
+        # shellcheck disable=SC2310
         if remote_exec_sudo "systemctl $action $unit"; then
-            printf '  %s / %s\n' \
-                "$(remote_exec "systemctl is-active $unit" 2>/dev/null || echo unknown)" \
-                "$(remote_exec "systemctl is-enabled $unit" 2>/dev/null || echo unknown)"
+            # shellcheck disable=SC2310
+            active=$(remote_exec "systemctl is-active $unit" 2>/dev/null || echo unknown)
+            # shellcheck disable=SC2310
+            enabled=$(remote_exec "systemctl is-enabled $unit" 2>/dev/null || echo unknown)
+            printf '  %s / %s\n' "$active" "$enabled"
         else
             echo -e "  ${RED}failed to $action $unit${NC}" >&2
             rc=1
         fi
     done
-    return $rc
+    return "$rc"
 }
 
 start_server()   { _service_ctl "start"          "▶️  Starting"            "${1:-}"; }

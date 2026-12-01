@@ -2,6 +2,7 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck disable=SC2164
 cd "$SCRIPT_DIR/.."
 # shellcheck source=scripts/lib/common.sh
 source "$SCRIPT_DIR/lib/common.sh"
@@ -31,10 +32,11 @@ export LLM_PARALLEL_SLOTS="$INST_PARALLEL_SLOTS"
 export LLM_TOTAL_CONTEXT="$INST_TOTAL_CONTEXT"
 export BENCH_MAX_VUS="${BENCH_MAX_VUS:-$INST_PARALLEL_SLOTS}"
 
+STARTED_AT=$(date +"%Y-%m-%d %H:%M:%S")
 echo ""
 echo "🚀 LLM Server Load Test (k6)"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-echo "📅 $(date +"%Y-%m-%d %H:%M:%S")"
+echo "📅 $STARTED_AT"
 echo "🌐 Endpoint: ${LLM_ENDPOINT}"
 echo "🤖 Instance: ${BENCH_INSTANCE}"
 echo "🧠 Context:  ${INST_CONTEXT_PER_REQUEST}/request × ${INST_PARALLEL_SLOTS} slots"

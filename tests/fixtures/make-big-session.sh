@@ -22,10 +22,10 @@ schemas=$(
             -e GITHUB_TOOLS="$TOOLS" "$IMAGE" stdio 2>/dev/null \
       | jq -c 'select(.id == 2) | .result.tools'
 )
-[[ $(jq length <<<"$schemas") -eq 13 ]] || { echo "expected 13 tools from $IMAGE" >&2; exit 1; }
+[[ $(jq length <<<"$schemas" || true) -eq 13 ]] || { echo "expected 13 tools from $IMAGE" >&2; exit 1; }
 
 jq -n --argjson schemas "$schemas" --argjson orgs "$ORGS" \
-      --arg image "$IMAGE" --arg knowledge "$(cat config/llama.example.yaml specs/kv-quant-study.md specs/ollama.md templates/llama-server@.service.in)" '
+      --arg image "$IMAGE" --arg knowledge "$(cat config/llama.example.yaml specs/kv-quant-study.md specs/ollama.md templates/llama-server@.service.in || true)" '
 def tool_name(org; name): "github_\(org | gsub("-"; "_"))_\(name)";
 def call(id; name; args): {role: "assistant", content: "",
     tool_calls: [{id: id, type: "function", function: {name: name, arguments: (args | tojson)}}]};
@@ -57,4 +57,4 @@ def call(id; name; args): {role: "assistant", content: "",
   ]
 }' > "$OUT"
 
-echo "wrote $OUT: $(jq '.tools | length' "$OUT") tools, $(wc -c < "$OUT") bytes"
+echo "wrote $OUT: $(jq '.tools | length' "$OUT" || true) tools, $(wc -c < "$OUT" || true) bytes"

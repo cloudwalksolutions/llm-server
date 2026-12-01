@@ -8,7 +8,9 @@ source "$SCRIPT_DIR/lib/common.sh"
 DRY_RUN=0
 [[ "${1:-}" == "--dry-run" ]] && DRY_RUN=1
 
+# shellcheck disable=SC2310
 load_config || exit 1
+# shellcheck disable=SC2310
 test_ssh || { echo -e "${RED}Cannot reach target${NC}" >&2; exit 1; }
 
 GPU_LIMIT_GIB=112
@@ -29,5 +31,6 @@ if ((DRY_RUN)); then
     exit 0
 fi
 remote_exec_sudo "$CMD"
-echo -e "${GREEN}set${NC}: $(remote_exec_sudo "grubby --info=DEFAULT" | sed -n 's/^args=//p')"
+# shellcheck disable=SC2310
+echo -e "${GREEN}set${NC}: $(remote_exec_sudo "grubby --info=DEFAULT" | sed -n 's/^args=//p' || true)"
 echo "Next: set the BIOS UMA frame buffer to its minimum, reboot, then make verify"

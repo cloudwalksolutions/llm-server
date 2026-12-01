@@ -73,8 +73,8 @@ phase1_system_setup() {
         install -m 0755 -d /etc/apt/keyrings
         curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
         chmod a+r /etc/apt/keyrings/docker.asc
-        echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] \
-https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}") stable" \
+        echo "deb [arch=$(dpkg --print-architecture || true) signed-by=/etc/apt/keyrings/docker.asc] \
+https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}" || true) stable" \
             > /etc/apt/sources.list.d/docker.list
         apt-get update -q
         apt-get install -y docker-ce docker-ce-cli containerd.io
@@ -568,7 +568,7 @@ main() {
     echo ""
 
     echo ""
-    read -p "Run tests? (Y/n): " run_tests
+    read -r -p "Run tests? (Y/n): " run_tests
     if [[ ! "$run_tests" =~ ^[Nn] ]]; then
         echo ""
         # test-local.sh was removed: it duplicated test-remote.sh, was wired to no

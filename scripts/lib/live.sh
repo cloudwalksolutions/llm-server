@@ -6,7 +6,7 @@ cmdline_arg() {
 
 live_cmdline() {
     local pid
-    pid=$(remote_exec "systemctl show -p MainPID --value $1" 2>/dev/null | tr -d '\r')
+    pid=$(remote_exec "systemctl show -p MainPID --value $1" 2>/dev/null | tr -d '\r' || true)
     [[ "$pid" =~ ^[0-9]+$ ]] && ((pid != 0)) || return 0
     remote_exec "tr '\\0' ' ' < /proc/$pid/cmdline 2>/dev/null" || true
 }
