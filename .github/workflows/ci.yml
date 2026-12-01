@@ -14,6 +14,7 @@ permissions:
 env:
   YQ_VERSION: v4.54.3
   UV_VERSION: 0.13.10
+  SHELLCHECK_VERSION: v0.11.0
 
 jobs:
   lint:
@@ -29,7 +30,11 @@ jobs:
         with:
           version: v2.15.0
           install-only: true
-      - run: sudo apt-get update && sudo apt-get install -y shellcheck
+      - name: Install shellcheck
+        run: |
+          curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.x86_64.tar.xz" \
+            | tar -xJ --strip-components=1 -C /usr/local/bin "shellcheck-${SHELLCHECK_VERSION}/shellcheck"
+          shellcheck --version
       - run: make lint
       - name: go mod tidy is a no-op
         working-directory: go
