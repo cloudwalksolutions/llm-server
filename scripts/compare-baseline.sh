@@ -114,7 +114,7 @@ cmp_metric 'llm_tokens_per_sec' 'avg'  higher 0.30 advisory
 cmp_metric 'http_reqs'          'rate' higher 0.30 advisory
 
 echo ""
-mapfile -t tfails < <(jq -r '.thresholdsFailed[]?' "$CUR")
+mapfile -t tfails < <(jq -r '.thresholdsFailed[]?' "$CUR" || true)
 if ((${#tfails[@]} > 0)); then
     echo -e "${RED}k6 thresholds breached:${NC}"
     printf '  %s\n' "${tfails[@]}"

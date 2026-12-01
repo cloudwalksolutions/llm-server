@@ -10,6 +10,7 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck disable=SC2164
 cd "$SCRIPT_DIR/.."
 
 # Sourced before the env resolution below so that explicit env still wins:
@@ -115,6 +116,7 @@ post_json() {
         # Retry once on a gateway error: those come from the CDN, not the model.
         case "$HTTP_CODE" in
             502|503|504|000) [[ "$attempt" == 1 ]] && { sleep 5; continue; } ;;
+            *) ;;
         esac
         break
     done
@@ -122,12 +124,14 @@ post_json() {
 
 # Who produced a gateway error: the edge, or the origin?
 explain_failure() {
-    local srv cfray
+    local srv cfray body
     srv=$(grep -i '^server:' "$RESP_HDRS" 2>/dev/null | tr -d '\r' | head -1)
     cfray=$(grep -i '^cf-ray:' "$RESP_HDRS" 2>/dev/null | tr -d '\r' | head -1)
     [[ -n "$srv" ]] && echo "  ${srv}"
     [[ -n "$cfray" ]] && echo "  ${cfray} (edge saw the request)"
-    [[ -s "$RESP_BODY" ]] && echo "  body: $(head -c 200 "$RESP_BODY" | tr -d '\n')"
+    [[ -s "$RESP_BODY" ]] || return
+    body=$(head -c 200 "$RESP_BODY" | tr -d '\n')
+    echo "  body: $body"
 }
 
 # ── TEST 1 ────────────────────────────────────────────────────────────────────
@@ -144,7 +148,9 @@ test_effective_context_meets_floor() {
     jq -n --arg m "$MODEL" --rawfile c "$TMPDIR_TEST/overflow.txt" \
         '{model:$m, messages:[{role:"user",content:$c}], max_tokens:8}' \
         > "$TMPDIR_TEST/overflow.json"
-    echo "  probe: ~$((reps * 11)) tokens, $(wc -c < "$TMPDIR_TEST/overflow.json" | tr -d ' ') byte body"
+    local bytes
+    bytes=$(wc -c < "$TMPDIR_TEST/overflow.json" | tr -d ' ')
+    echo "  probe: ~$((reps * 11)) tokens, $bytes byte body"
 
     local result n_ctx
     post_json "$TMPDIR_TEST/overflow.json" 120
@@ -245,12 +251,13 @@ test_tool_shaped_turn_fits() {
       }]
     }' > "$TMPDIR_TEST/tools.json"
 
-    local result finish used
+    local result finish used msg
     post_json "$TMPDIR_TEST/tools.json" 240
     result=$(cat "$RESP_BODY")
 
     if [[ "$HTTP_CODE" == "400" ]]; then
-        fail "tool-shaped turn rejected: $(echo "$result" | jq -r '.error.message // ""')"
+        msg=$(echo "$result" | jq -r '.error.message // ""')
+        fail "tool-shaped turn rejected: $msg"
         return
     fi
     if [[ "$HTTP_CODE" != "200" ]]; then

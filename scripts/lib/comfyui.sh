@@ -55,15 +55,15 @@ load_comfyui() {
 
 _require_comfyui_model() {
     local i="$1" p="comfyui models[$1]"
-    if [[ "$(yq ".models[$i] | has(\"civitai\")" "$COMFYUI_CONFIG")" == true ]]; then
-        _require_int "$p.civitai" "$(yq ".models[$i].civitai" "$COMFYUI_CONFIG")" || return 1
+    if [[ "$(yq ".models[$i] | has(\"civitai\")" "$COMFYUI_CONFIG" || true)" == true ]]; then
+        _require_int "$p.civitai" "$(yq ".models[$i].civitai" "$COMFYUI_CONFIG" || true)" || return 1
     else
-        _require_match "$p.repo" "$(yq ".models[$i].repo" "$COMFYUI_CONFIG")" '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' || return 1
-        _require_match "$p.revision" "$(yq ".models[$i].revision" "$COMFYUI_CONFIG")" '^[0-9a-f]{40}$' || return 1
-        _require_safe_path "$p.file" "$(yq ".models[$i].file" "$COMFYUI_CONFIG")" relative || return 1
+        _require_match "$p.repo" "$(yq ".models[$i].repo" "$COMFYUI_CONFIG" || true)" '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' || return 1
+        _require_match "$p.revision" "$(yq ".models[$i].revision" "$COMFYUI_CONFIG" || true)" '^[0-9a-f]{40}$' || return 1
+        _require_safe_path "$p.file" "$(yq ".models[$i].file" "$COMFYUI_CONFIG" || true)" relative || return 1
     fi
-    _require_match "$p.sha256" "$(yq ".models[$i].sha256" "$COMFYUI_CONFIG")" '^[0-9a-f]{64}$' || return 1
-    _require_safe_path "$p.dest" "$(yq ".models[$i].dest" "$COMFYUI_CONFIG")" relative || return 1
+    _require_match "$p.sha256" "$(yq ".models[$i].sha256" "$COMFYUI_CONFIG" || true)" '^[0-9a-f]{64}$' || return 1
+    _require_safe_path "$p.dest" "$(yq ".models[$i].dest" "$COMFYUI_CONFIG" || true)" relative || return 1
 }
 
 render_comfyui_unit() {

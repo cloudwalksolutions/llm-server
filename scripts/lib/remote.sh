@@ -26,7 +26,8 @@ load_target() {
 
 # True if REMOTE_HOST is this machine (no SSH needed)
 _is_local_host() {
-    [[ "$REMOTE_HOST" == "localhost" || "$REMOTE_HOST" == "127.0.0.1" || "$REMOTE_HOST" == "$(hostname)" ]] && return 0
+    [[ "$REMOTE_HOST" == "localhost" || "$REMOTE_HOST" == "127.0.0.1" || "$REMOTE_HOST" == "$(hostname || true)" ]] && return 0
+    # shellcheck disable=SC2312
     hostname -I 2>/dev/null | tr ' ' '\n' | grep -qx "$REMOTE_HOST"
 }
 
@@ -44,7 +45,7 @@ _ssh_argv() {
 
 _ssh_run() {
     local -a argv=()
-    mapfile -d '' -t argv < <(_ssh_argv)
+    mapfile -d '' -t argv < <(_ssh_argv || true)
     "${argv[@]}" "$@"
 }
 
@@ -84,9 +85,9 @@ remote_exec_sudo() {
             sudo bash -c "$*"
         fi
     elif [[ -n "${SSH_PASS:-}" ]]; then
-        _ssh_run "$REMOTE_USER@$REMOTE_HOST" "printf '%s\n' $(_shq "$SSH_PASS") | sudo -S bash -c $(_shq "$*")"
+        _ssh_run "$REMOTE_USER@$REMOTE_HOST" "printf '%s\n' $(_shq "$SSH_PASS" || true) | sudo -S bash -c $(_shq "$*" || true)"
     else
-        _ssh_run "$REMOTE_USER@$REMOTE_HOST" "sudo bash -c $(_shq "$*")"
+        _ssh_run "$REMOTE_USER@$REMOTE_HOST" "sudo bash -c $(_shq "$*" || true)"
     fi
 }
 

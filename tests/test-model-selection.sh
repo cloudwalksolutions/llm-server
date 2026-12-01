@@ -80,7 +80,7 @@ test_completion_reports_model() {
         echo "$result" | jq . 2>/dev/null || echo "$result"
         exit 1
     fi
-    echo -e "${GREEN}PASS${NC}: model=$model_field, content=$(echo "$content" | head -c 60)"
+    echo -e "${GREEN}PASS${NC}: model=$model_field, content=$(echo "$content" | head -c 60 || true)"
 }
 
 # ── TEST 3 ────────────────────────────────────────────────────────────────────
@@ -88,9 +88,11 @@ test_active_model_matches_config() {
     echo "TEST: each instance's API model name is served by its own config"
 
     source scripts/lib/common.sh
+    # shellcheck disable=SC2310
     load_config || { echo -e "${RED}FAIL${NC}: Cannot load config"; exit 1; }
 
     for name in "${INSTANCE_NAMES[@]}"; do
+        # shellcheck disable=SC2310
         load_instance "$name" || { echo -e "${RED}FAIL${NC}: bad config for $name"; exit 1; }
 
         result=$(curl -s --max-time 90 "$ENDPOINT/v1/chat/completions" \
@@ -119,10 +121,13 @@ test_model_file_exists_on_remote() {
     echo "TEST: every instance's model file exists on the target"
 
     source scripts/lib/common.sh
+    # shellcheck disable=SC2310
     load_config || { echo -e "${RED}FAIL${NC}: Cannot load config"; exit 1; }
 
     for name in "${INSTANCE_NAMES[@]}"; do
+        # shellcheck disable=SC2310
         load_instance "$name" || { echo -e "${RED}FAIL${NC}: bad config for $name"; exit 1; }
+        # shellcheck disable=SC2310
         if ! remote_exec "test -f '/opt/llm/models/$INST_MODEL_FILE'"; then
             echo -e "${RED}FAIL${NC}: /opt/llm/models/$INST_MODEL_FILE missing (instance $name)"
             exit 1

@@ -78,4 +78,4 @@ def ask(id; q; want; answer): {id: id, expect: "content", user: "\(q) \($no_tool
   ]
 }' > "$OUT"
 
-echo "wrote $OUT: $(jq '.turns | length' "$OUT") turns, $(wc -c < "$OUT" | tr -d ' ') bytes"
+echo "wrote $OUT: $(jq '.turns | length' "$OUT" || true) turns, $(wc -c < "$OUT" | tr -d ' ' || true) bytes"

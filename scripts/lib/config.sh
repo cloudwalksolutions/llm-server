@@ -47,14 +47,14 @@ load_config() {
     _require_int "resources.limit_nofile" "$RES_LIMIT_NOFILE" || return 1
     _require_no_control_chars "resources.limit_memlock" "$RES_LIMIT_MEMLOCK" || return 1
 
-    if [[ "$(yq '.remote' "$CONFIG_FILE")" != "null" ]]; then
+    if [[ "$(yq '.remote' "$CONFIG_FILE" || true)" != "null" ]]; then
         _cfg_err "remote: belongs in .env, not in $CONFIG_FILE"
         echo "  Set LLM_SSH_HOST, LLM_SSH_USER and optionally LLM_SSH_JUMP there; this repo is public." >&2
         return 1
     fi
 
     # The old schema was a single flat llama: block. Refuse to guess.
-    if [[ "$(yq '.instances' "$CONFIG_FILE")" == "null" ]]; then
+    if [[ "$(yq '.instances' "$CONFIG_FILE" || true)" == "null" ]]; then
         _cfg_err "no 'instances:' block found"
         echo "  This target runs one llama-server per model via llama-server@<name>.service." >&2
         echo "  See config/llama.example.yaml for the schema." >&2
@@ -66,7 +66,7 @@ load_config() {
     FFMPEG_SHA256=$(yq '.runtime.ffmpeg.sha256' "$CONFIG_FILE")
     _require_match "runtime.ffmpeg.sha256" "$FFMPEG_SHA256" '^[0-9a-f]{64}$' || return 1
 
-    mapfile -t INSTANCE_NAMES < <(yq -r '.instances | to_entries | .[] | select(.value.enabled != false) | .key' "$CONFIG_FILE")
+    mapfile -t INSTANCE_NAMES < <(yq -r '.instances | to_entries | .[] | select(.value.enabled != false) | .key' "$CONFIG_FILE" || true)
     if ((${#INSTANCE_NAMES[@]} == 0)); then
         _cfg_err "'instances:' is empty"
         return 1
@@ -112,9 +112,9 @@ load_config() {
 # as absent, so `false // default` would silently return the default.
 _ivalue() {
     local name="$1" key="$2"
-    if [[ "$(yq -r ".instances.\"$name\" | has(\"$key\")" "$CONFIG_FILE")" == "true" ]]; then
+    if [[ "$(yq -r ".instances.\"$name\" | has(\"$key\")" "$CONFIG_FILE" || true)" == "true" ]]; then
         yq -r ".instances.\"$name\".$key" "$CONFIG_FILE"
-    elif [[ "$(yq -r ".defaults | has(\"$key\")" "$CONFIG_FILE")" == "true" ]]; then
+    elif [[ "$(yq -r ".defaults | has(\"$key\")" "$CONFIG_FILE" || true)" == "true" ]]; then
         yq -r ".defaults.$key" "$CONFIG_FILE"
     else
         printf 'null'
@@ -193,7 +193,7 @@ load_instance() {
     fi
     local flags='{"temperature":"--temp","top_p":"--top-p","top_k":"--top-k","min_p":"--min-p","presence_penalty":"--presence-penalty"}'
     if ! jq -e --argjson f "$flags" 'to_entries | all(($f[.key] != null) and (.value | type == "number"))' <<<"$INST_SAMPLING" >/dev/null; then
-        _cfg_err "$p.sampling takes numbers for: $(jq -r 'keys | join(", ")' <<<"$flags")"
+        _cfg_err "$p.sampling takes numbers for: $(jq -r 'keys | join(", ")' <<<"$flags" || true)"
         return 1
     fi
     INST_SAMPLING_ARGS=$(jq -r --argjson f "$flags" 'to_entries | map("\($f[.key]) \(.value)") | join(" ")' <<<"$INST_SAMPLING")

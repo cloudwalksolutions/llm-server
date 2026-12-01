@@ -25,10 +25,10 @@ validate_hostname() {
     suggested="${prefix}.${base_domain}"
     echo ""
     echo "[!] WARNING: '$host' is a sub-subdomain."
-    echo "    Cloudflare Universal SSL only covers *.$(echo "$host" | rev | cut -d. -f1-2 | rev)"
+    echo "    Cloudflare Universal SSL only covers *.$base_domain"
     echo "    HTTPS will fail with a TLS handshake error."
     echo ""
-    read -p "    Use '$suggested' instead? (Y/n): " fix_ans
+    read -r -p "    Use '$suggested' instead? (Y/n): " fix_ans
     if [[ ! "$fix_ans" =~ ^[Nn] ]]; then
       CF_HOSTNAME="$suggested"
       echo "[*] Using: $CF_HOSTNAME"
@@ -56,6 +56,7 @@ if [[ "${1:-}" == "--reconfigure" ]]; then
   echo "[*] Service port: $SERVICE_PORT"
   echo ""
 
+  # shellcheck disable=SC2162
   read -p "Enter new hostname (leave empty to keep '$CF_HOSTNAME'): " NEW_HOSTNAME
   if [[ -z "$NEW_HOSTNAME" ]]; then
     echo "[*] No changes."
@@ -106,7 +107,7 @@ fi
 SERVICE_PORT="${1:?Usage: $0 <local-service-port>  or  $0 --reconfigure}"
 
 echo ""
-read -p "Do you want to setup Cloudflare Tunnel? (y/N): " cf_ans
+read -r -p "Do you want to setup Cloudflare Tunnel? (y/N): " cf_ans
 if [[ ! "$cf_ans" =~ ^[Yy] ]]; then
   echo "[*] Skipping Cloudflare Tunnel setup"
   exit 0
@@ -119,7 +120,9 @@ if [[ -f "$CF_CONFIG" ]]; then
   CF_TUNNEL_NAME=$(cloudflared tunnel list --output json 2>/dev/null | jq -r ".[] | select(.id==\"$EXISTING_TUNNEL_ID\") | .name")
   echo "[*] Using existing config: tunnel=$CF_TUNNEL_NAME hostname=$CF_HOSTNAME"
 else
+  # shellcheck disable=SC2162
   read -p "Enter Tunnel name (e.g. llm-server): " CF_TUNNEL_NAME
+  # shellcheck disable=SC2162
   read -p "Enter hostname for Tunnel (e.g. llm.example.com): " CF_HOSTNAME
   validate_hostname "$CF_HOSTNAME"
 fi

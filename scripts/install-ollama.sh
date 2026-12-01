@@ -23,14 +23,14 @@ fi
 # 2. Configure systemd to listen on all interfaces
 echo "[*] Configuring Ollama to bind on 0.0.0.0:11434..."
 OLLAMA_SERVICE="ollama.service"
-sudo mkdir -p /etc/systemd/system/${OLLAMA_SERVICE}.d
-sudo tee /etc/systemd/system/${OLLAMA_SERVICE}.d/override.conf > /dev/null <<EOF
+sudo mkdir -p "/etc/systemd/system/${OLLAMA_SERVICE}.d"
+sudo tee "/etc/systemd/system/${OLLAMA_SERVICE}.d/override.conf" > /dev/null <<EOF
 [Service]
 Environment="OLLAMA_HOST=http://0.0.0.0:11434"
 EOF
 sudo systemctl daemon-reload
-sudo systemctl enable ${OLLAMA_SERVICE}
-sudo systemctl restart ${OLLAMA_SERVICE}
+sudo systemctl enable "${OLLAMA_SERVICE}"
+sudo systemctl restart "${OLLAMA_SERVICE}"
 
 echo "[*] Ollama service configured and restarted"
 

@@ -9,6 +9,7 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck disable=SC2164
 cd "$SCRIPT_DIR/.."
 # shellcheck source=scripts/lib/common.sh
 source scripts/lib/common.sh
@@ -79,7 +80,7 @@ test_context_is_multiplied_not_divided() {
 # The argv the unit would hand the container engine, by running its own sh -c
 # wrapper with the rendered conf as the environment and a stub for the engine.
 launch_argv() {
-    local fixture="$1" inst="$2" stub script
+    local fixture="$1" inst="$2" stub script conf
     stub=$(mktemp -d)
     printf '#!/bin/sh\nprintf "%%s\\n" "$@"\n' > "$stub/engine"; chmod +x "$stub/engine"
     script=$(render_unit "$fixture" | awk '
@@ -88,17 +89,20 @@ launch_argv() {
         on && /\047$/ { exit }' | tr '\n' ' ' | sed "s/' *\$//")
     script=${script//%i/$inst}
     script=$(sed -E "s#exec [^ ]+ run#exec $stub/engine run#" <<<"$script")
-    ( set -a; eval "$(render "$fixture" "$inst")"; set +a; sh -c "$script" )
+    conf=$(render "$fixture" "$inst")
+    ( set -a; eval "$conf"; set +a; sh -c "$script" )
     rm -rf "$stub"
 }
 
 test_vision_launches_only_with_a_projector() {
     echo "TEST: mmproj_file and image_min_tokens reach llama-server, and nothing is passed without them"
-    local with without
+    local with without mmproj min_tokens
     with=$(launch_argv amd overridden | tr '\n' ' ')
     without=$(launch_argv amd base | tr '\n' ' ')
-    if [[ "$(cmdline_arg --mmproj "$with")" == "/models/Proj-B.gguf" \
-          && "$(cmdline_arg --image-min-tokens "$with")" == "1024" \
+    mmproj=$(cmdline_arg --mmproj "$with")
+    min_tokens=$(cmdline_arg --image-min-tokens "$with")
+    if [[ "$mmproj" == "/models/Proj-B.gguf" \
+          && "$min_tokens" == "1024" \
           && "$without" != *"--mmproj"* && "$without" != *"--image-min-tokens"* ]]; then
         pass "--mmproj and --image-min-tokens only where configured"
     else
@@ -122,9 +126,10 @@ test_refuses_a_pool_smaller_than_one_request() {
 
 test_kv_unified_shares_one_pool() {
     echo "TEST: kv_unified:true launches one --kv-unified pool of kv_pool tokens"
-    local argv
+    local argv ctx
     argv=$(launch_argv nvidia shared | tr '\n' ' ')
-    if [[ "$argv" == *" --kv-unified "* && "$(cmdline_arg -c "$argv")" == "16384" ]]; then
+    ctx=$(cmdline_arg -c "$argv")
+    if [[ "$argv" == *" --kv-unified "* && "$ctx" == "16384" ]]; then
         pass "--kv-unified -c 16384 for 2 slots of up to 8192"
     else
         fail "argv: $argv"
@@ -154,7 +159,7 @@ test_derivation_round_trips() {
 # guard runs only in --check/--dry-run/apply, never in --render.
 test_refuses_a_window_it_cannot_deliver() {
     echo "TEST: deploy refuses a context that cannot survive PAD256"
-    local cfg out rc
+    local cfg out rc msg
     cfg=$(mktemp)
     yq '.instances.base.context_per_request = 16000' "$FIXTURES/amd.yaml" > "$cfg"
     out=$(LLAMA_CONFIG="$cfg" "$DEPLOY" --check 2>&1)
@@ -165,16 +170,20 @@ test_refuses_a_window_it_cannot_deliver() {
         return
     fi
     grep -q '16128' <<<"$out" || { fail "message does not name the window actually served"; return; }
-    pass "refused: $(sed 's/\x1b\[[0-9;]*m//g' <<<"$out" | head -1)"
+    # shellcheck disable=SC2001
+    msg=$(sed 's/\x1b\[[0-9;]*m//g' <<<"$out" | head -1)
+    pass "refused: $msg"
 }
 
 test_accepts_a_window_it_can_deliver() {
     echo "TEST: the guard is not simply refusing everything"
-    local out rc
+    local out rc msg
     out=$(LLAMA_CONFIG="$FIXTURES/amd.yaml" "$DEPLOY" --check 2>&1)
     rc=$?
     if ((rc != 0)); then
-        fail "a valid config was refused: $(sed 's/\x1b\[[0-9;]*m//g' <<<"$out" | head -1)"
+        # shellcheck disable=SC2001
+        msg=$(sed 's/\x1b\[[0-9;]*m//g' <<<"$out" | head -1)
+        fail "a valid config was refused: $msg"
         return
     fi
     pass "valid config passes --check"
@@ -183,26 +192,37 @@ test_accepts_a_window_it_can_deliver() {
 # ── Defaults / override merging ───────────────────────────────────────────────
 test_defaults_apply() {
     echo "TEST: an instance without overrides inherits defaults"
-    local out
+    local out v
     out=$(render amd base)
-    [[ "$(conf_val "$out" THREADS_GEN)" == "12" ]] || { fail "THREADS_GEN not inherited"; return; }
-    [[ "$(conf_val "$out" CACHE_TYPE_K)" == "q8_0" ]] || { fail "CACHE_TYPE_K not inherited"; return; }
-    [[ "$(conf_val "$out" DRAFT_MAX)" == "16" ]] || { fail "DRAFT_MAX not inherited"; return; }
-    [[ "$(conf_val "$out" REASONING_BUDGET)" == "512" ]] || { fail "REASONING_BUDGET not inherited"; return; }
-    [[ "$(conf_val "$out" REASONING)" == "auto" ]] || { fail "REASONING not inherited"; return; }
-    [[ "$(conf_val "$out" REASONING_BUDGET_MESSAGE)" == '"Answer now."' ]] || { fail "REASONING_BUDGET_MESSAGE not inherited"; return; }
+    v=$(conf_val "$out" THREADS_GEN)
+    [[ "$v" == "12" ]] || { fail "THREADS_GEN not inherited"; return; }
+    v=$(conf_val "$out" CACHE_TYPE_K)
+    [[ "$v" == "q8_0" ]] || { fail "CACHE_TYPE_K not inherited"; return; }
+    v=$(conf_val "$out" DRAFT_MAX)
+    [[ "$v" == "16" ]] || { fail "DRAFT_MAX not inherited"; return; }
+    v=$(conf_val "$out" REASONING_BUDGET)
+    [[ "$v" == "512" ]] || { fail "REASONING_BUDGET not inherited"; return; }
+    v=$(conf_val "$out" REASONING)
+    [[ "$v" == "auto" ]] || { fail "REASONING not inherited"; return; }
+    v=$(conf_val "$out" REASONING_BUDGET_MESSAGE)
+    [[ "$v" == '"Answer now."' ]] || { fail "REASONING_BUDGET_MESSAGE not inherited"; return; }
     pass "defaults inherited"
 }
 
 test_overrides_win() {
     echo "TEST: instance values override defaults"
-    local out
+    local out v
     out=$(render amd overridden)
-    [[ "$(conf_val "$out" THREADS_GEN)" == "8" ]] || { fail "THREADS_GEN override ignored"; return; }
-    [[ "$(conf_val "$out" CACHE_TYPE_K)" == "f16" ]] || { fail "CACHE_TYPE_K override ignored"; return; }
-    [[ "$(conf_val "$out" DRAFT_MAX)" == "24" ]] || { fail "DRAFT_MAX override ignored"; return; }
-    [[ "$(conf_val "$out" REASONING_BUDGET)" == "0" ]] || { fail "REASONING_BUDGET override ignored"; return; }
-    [[ "$(conf_val "$out" REASONING)" == "off" ]] || { fail "REASONING override ignored"; return; }
+    v=$(conf_val "$out" THREADS_GEN)
+    [[ "$v" == "8" ]] || { fail "THREADS_GEN override ignored"; return; }
+    v=$(conf_val "$out" CACHE_TYPE_K)
+    [[ "$v" == "f16" ]] || { fail "CACHE_TYPE_K override ignored"; return; }
+    v=$(conf_val "$out" DRAFT_MAX)
+    [[ "$v" == "24" ]] || { fail "DRAFT_MAX override ignored"; return; }
+    v=$(conf_val "$out" REASONING_BUDGET)
+    [[ "$v" == "0" ]] || { fail "REASONING_BUDGET override ignored"; return; }
+    v=$(conf_val "$out" REASONING)
+    [[ "$v" == "off" ]] || { fail "REASONING override ignored"; return; }
     pass "overrides applied"
 }
 
@@ -210,9 +230,11 @@ test_overrides_win() {
 # `true` default silently reverted. Regression test.
 test_false_override_is_not_swallowed() {
     echo "TEST: a false override of a true default survives"
-    local base over
-    base=$(conf_val "$(render amd base)" FLASH_ATTN)
-    over=$(conf_val "$(render amd overridden)" FLASH_ATTN)
+    local base over out
+    out=$(render amd base)
+    base=$(conf_val "$out" FLASH_ATTN)
+    out=$(render amd overridden)
+    over=$(conf_val "$out" FLASH_ATTN)
     if [[ "$base" != "true" ]]; then
         fail "default flash_attn:true did not apply (got '$base')"
         return
@@ -226,29 +248,33 @@ test_false_override_is_not_swallowed() {
 
 test_empty_string_default_is_not_swallowed() {
     echo "TEST: draft_model:\"\" stays empty rather than falling through"
-    local out
+    local out draft
     out=$(render amd base)
-    if [[ -n "$(conf_val "$out" DRAFT_MODEL)" ]]; then
-        fail "empty draft_model rendered as '$(conf_val "$out" DRAFT_MODEL)'"
+    draft=$(conf_val "$out" DRAFT_MODEL)
+    if [[ -n "$draft" ]]; then
+        fail "empty draft_model rendered as '$draft'"
         return
     fi
-    [[ "$(conf_val "$(render amd overridden)" DRAFT_MODEL)" == "Draft-B.gguf" ]] \
+    out=$(render amd overridden)
+    draft=$(conf_val "$out" DRAFT_MODEL)
+    [[ "$draft" == "Draft-B.gguf" ]] \
         || { fail "draft_model override ignored"; return; }
     pass "empty and set draft_model both correct"
 }
 
 test_api_key_is_preserved_not_generated() {
     echo "TEST: the rendered conf carries the key it was given"
-    local out
+    local out key
     out=$(render amd base)
-    [[ "$(conf_val "$out" LLAMA_API_KEY)" == "TESTKEY" ]] \
+    key=$(conf_val "$out" LLAMA_API_KEY)
+    [[ "$key" == "TESTKEY" ]] \
         || { fail "LLAMA_API_KEY not taken from the target"; return; }
     pass "API key passed through, never invented"
 }
 
 # ── Validation ────────────────────────────────────────────────────────────────
 expect_reject() {
-    local label="$1" expr="$2" out rc cfg
+    local label="$1" expr="$2" out rc cfg msg
     cfg=$(mktemp)
     yq "$expr" "$FIXTURES/amd.yaml" > "$cfg"
     out=$(LLAMA_CONFIG="$cfg" "$DEPLOY" --render base 2>&1)
@@ -257,7 +283,8 @@ expect_reject() {
     if ((rc == 0)); then
         fail "$label was accepted but should be rejected"
     else
-        pass "$label rejected: $(head -1 <<<"$out" | sed 's/\x1b\[[0-9;]*m//g')"
+        msg=$(head -1 <<<"$out" | sed 's/\x1b\[[0-9;]*m//g')
+        pass "$label rejected: $msg"
     fi
 }
 
@@ -319,17 +346,20 @@ LLAMA_API_KEY="'
 # not express it, because the validator rejected every non-positive integer.
 test_accepts_zero_where_llama_cpp_means_disabled() {
     echo "TEST: cache_reuse:0 and draft_max:0 are legal, not errors"
-    local cfg out rc
+    local cfg out rc msg reuse
     cfg=$(mktemp)
     yq '.defaults.cache_reuse = 0 | .defaults.draft_max = 0' "$FIXTURES/amd.yaml" > "$cfg"
     out=$(LLAMA_CONFIG="$cfg" "$DEPLOY" --render base 2>&1)
     rc=$?
     rm -f "$cfg"
     if ((rc != 0)); then
-        fail "zero was rejected: $(sed 's/\x1b\[[0-9;]*m//g' <<<"$out" | head -1)"
+        # shellcheck disable=SC2001
+        msg=$(sed 's/\x1b\[[0-9;]*m//g' <<<"$out" | head -1)
+        fail "zero was rejected: $msg"
         return
     fi
-    [[ "$(conf_val "$out" CACHE_REUSE)" == "0" ]] || { fail "CACHE_REUSE did not render as 0"; return; }
+    reuse=$(conf_val "$out" CACHE_REUSE)
+    [[ "$reuse" == "0" ]] || { fail "CACHE_REUSE did not render as 0"; return; }
     pass "0 accepted and rendered for both"
 }
 
@@ -385,6 +415,7 @@ test_example_config_is_valid() {
         rc=$?
         if ((rc != 0)); then
             fail "example config failed to render '$name'"
+            # shellcheck disable=SC2001
             sed 's/\x1b\[[0-9;]*m//g' <<<"$out" | head -3
             return
         fi
@@ -395,20 +426,25 @@ test_example_config_is_valid() {
 
 test_comfyui_example_is_valid() {
     echo "TEST: config/comfyui.example.yaml loads, with a model from each source"
-    local out
-    out=$(COMFYUI_CONFIG=config/comfyui.example.yaml LLAMA_CONFIG=config/llama.example.yaml "$DEPLOY" --render comfyui 2>&1) \
-        || { fail "comfyui example failed to load: $(sed 's/\x1b\[[0-9;]*m//g' <<<"$out" | head -1)"; return; }
+    local out msg
+    if ! out=$(COMFYUI_CONFIG=config/comfyui.example.yaml LLAMA_CONFIG=config/llama.example.yaml "$DEPLOY" --render comfyui 2>&1); then
+        # shellcheck disable=SC2001
+        msg=$(sed 's/\x1b\[[0-9;]*m//g' <<<"$out" | head -1)
+        fail "comfyui example failed to load: $msg"
+        return
+    fi
     pass "comfyui example is valid"
 }
 
 expect_comfyui_reject() {
-    local label="$1" expr="$2" out cfg
+    local label="$1" expr="$2" out cfg msg
     cfg=$(mktemp)
     yq "$expr" config/comfyui.example.yaml > "$cfg"
     if out=$(COMFYUI_CONFIG="$cfg" LLAMA_CONFIG=config/llama.example.yaml "$DEPLOY" --render comfyui 2>&1); then
         fail "$label was accepted but should be rejected"
     else
-        pass "$label rejected: $(head -1 <<<"$out" | sed 's/\x1b\[[0-9;]*m//g')"
+        msg=$(head -1 <<<"$out" | sed 's/\x1b\[[0-9;]*m//g')
+        pass "$label rejected: $msg"
     fi
     rm -f "$cfg"
 }
@@ -467,6 +503,7 @@ test_a_new_file_takes_its_directorys_owner() {
             case "$1" in
                 "stat -c '%U:%G' /opt/llm/instances/new.conf"*) return 1 ;;
                 "stat -c '%U:%G' /opt/llm/instances"*) echo "deployer:deployers" ;;
+                *) ;;
             esac
         }
         remote_exec_sudo() { printf '%s\n' "$*"; }
@@ -478,31 +515,39 @@ test_a_new_file_takes_its_directorys_owner() {
 
 test_router_map_points_default_at_the_configured_instance() {
     echo "TEST: _default follows the instance runtime.router_default names"
-    local after
+    local after v
     after=$(router_map_default '{"a":"127.0.0.1:8081","b":"127.0.0.1:8082","_default":"127.0.0.1:8081"}' 8082)
-    [[ "$(jq -r ._default <<<"$after")" == "127.0.0.1:8082" ]] || { fail "_default not moved: $after"; return; }
-    [[ "$(jq -r .a <<<"$after")" == "127.0.0.1:8081" ]] || { fail "other route changed: $after"; return; }
+    v=$(jq -r ._default <<<"$after")
+    [[ "$v" == "127.0.0.1:8082" ]] || { fail "_default not moved: $after"; return; }
+    v=$(jq -r .a <<<"$after")
+    [[ "$v" == "127.0.0.1:8081" ]] || { fail "other route changed: $after"; return; }
     pass "_default moved, routes untouched"
 }
 
 test_router_map_drops_a_retired_instance_and_keeps_the_rest() {
     echo "TEST: retiring an instance removes only its route"
-    local after
+    local after v
     after=$(router_map_without '{"a":"127.0.0.1:8081","b":"127.0.0.1:8082","_default":"127.0.0.1:8081"}' b)
-    [[ "$(jq -r 'has("b")' <<<"$after")" == "false" ]] || { fail "retired route kept: $after"; return; }
-    [[ "$(jq -r .a <<<"$after")" == "127.0.0.1:8081" ]] || { fail "other route changed: $after"; return; }
-    [[ "$(jq -r ._default <<<"$after")" == "127.0.0.1:8081" ]] || { fail "_default changed: $after"; return; }
+    v=$(jq -r 'has("b")' <<<"$after")
+    [[ "$v" == "false" ]] || { fail "retired route kept: $after"; return; }
+    v=$(jq -r .a <<<"$after")
+    [[ "$v" == "127.0.0.1:8081" ]] || { fail "other route changed: $after"; return; }
+    v=$(jq -r ._default <<<"$after")
+    [[ "$v" == "127.0.0.1:8081" ]] || { fail "_default changed: $after"; return; }
     pass "retired route removed, others untouched"
 }
 
 test_router_map_gains_a_new_instance_and_keeps_the_rest() {
     echo "TEST: adding an instance routes its name without disturbing existing routes"
-    local before after
+    local before after v
     before='{"a":"127.0.0.1:8081","_default":"127.0.0.1:8081"}'
     after=$(router_map_with "$before" b 8084)
-    [[ "$(jq -r .b <<<"$after")" == "127.0.0.1:8084" ]] || { fail "new instance not routed: $after"; return; }
-    [[ "$(jq -r .a <<<"$after")" == "127.0.0.1:8081" ]] || { fail "existing route changed: $after"; return; }
-    [[ "$(jq -r ._default <<<"$after")" == "127.0.0.1:8081" ]] || { fail "_default changed: $after"; return; }
+    v=$(jq -r .b <<<"$after")
+    [[ "$v" == "127.0.0.1:8084" ]] || { fail "new instance not routed: $after"; return; }
+    v=$(jq -r .a <<<"$after")
+    [[ "$v" == "127.0.0.1:8081" ]] || { fail "existing route changed: $after"; return; }
+    v=$(jq -r ._default <<<"$after")
+    [[ "$v" == "127.0.0.1:8081" ]] || { fail "_default changed: $after"; return; }
     pass "new route added, others untouched"
 }
 
@@ -537,6 +582,7 @@ test_sudo_gets_the_password_over_key_auth() {
     quoted=$(_shq "pa ss'word")
     sent=$(
         _ssh_run() { printf '%s' "${*: -1}"; }
+        # shellcheck disable=SC2030
         SSH_AUTH=key SSH_PASS="pa ss'word" REMOTE_USER=u REMOTE_HOST=h
         remote_exec_sudo "true"
     )
@@ -568,9 +614,10 @@ test_long_session_hides_each_fact_at_its_depth() {
 
 test_now_ms_is_epoch_milliseconds() {
     echo "TEST: now_ms is whole epoch milliseconds, on any platform's date"
-    local a b
+    local a b now
     a=$(now_ms); b=$(now_ms)
-    if [[ "$a" =~ ^[0-9]{13}$ ]] && ((b >= a)) && ((a / 1000 - $(date +%s) <= 1)); then
+    now=$(date +%s)
+    if [[ "$a" =~ ^[0-9]{13}$ ]] && ((b >= a)) && ((a / 1000 - now <= 1)); then
         pass "now_ms=$a"
     else
         fail "now_ms gave '$a' then '$b'"
@@ -580,7 +627,12 @@ test_now_ms_is_epoch_milliseconds() {
 test_cmdline_arg_reads_the_value_after_its_exact_flag() {
     echo "TEST: a live cmdline yields each flag's own value, never a longer flag's"
     local cmdline="llama-server --alias m -ctk q8_0 --cache-ram 1024 -c 262144 -np 2 -c 9"
-    local got="$(cmdline_arg -c "$cmdline")/$(cmdline_arg -np "$cmdline")/$(cmdline_arg --cache-ram "$cmdline")/$(cmdline_arg -fa "$cmdline")"
+    local c np ram fa got
+    c=$(cmdline_arg -c "$cmdline")
+    np=$(cmdline_arg -np "$cmdline")
+    ram=$(cmdline_arg --cache-ram "$cmdline")
+    fa=$(cmdline_arg -fa "$cmdline")
+    got="$c/$np/$ram/$fa"
     if [[ "$got" == "262144/2/1024/" ]]; then
         pass "first value of each exact flag, empty when absent"
     else
@@ -597,6 +649,7 @@ ssh_target_from_env() {
         unset LLM_SSH_HOST LLM_SSH_USER LLM_SSH_JUMP
         cd "$dir" && load_config "$config" >/dev/null 2>&1
         SSH_AUTH=key SSH_KEY=k
+        # shellcheck disable=SC2031
         printf '%s@%s ' "$REMOTE_USER" "$REMOTE_HOST"
         _ssh_argv | tr '\0' ' '
     )
@@ -636,11 +689,12 @@ render_unit() { LLAMA_CONFIG="$FIXTURES/$1.yaml" "$DEPLOY" --render unit 2>&1; }
 # minutes into a deploy.
 test_unit_renders_with_nothing_left_unresolved() {
     echo "TEST: the rendered unit has no unresolved placeholders"
-    local out fixture bad=0
+    local out fixture found bad=0
     for fixture in amd nvidia; do
         out=$(render_unit "$fixture")
         if grep -q '@[A-Z_]\+@' <<<"$out"; then
-            fail "$fixture: unresolved $(grep -o '@[A-Z_]\+@' <<<"$out" | sort -u | tr '\n' ' ')"
+            found=$(grep -o '@[A-Z_]\+@' <<<"$out" | sort -u | tr '\n' ' ')
+            fail "$fixture: unresolved $found"
             bad=1
         elif ! grep -q '^\[Service\]' <<<"$out"; then
             fail "$fixture: output is not a systemd unit"
@@ -668,7 +722,9 @@ test_unit_reflects_engine_and_gpu() {
 
     # The CUDA server image has llama-server as its ENTRYPOINT, so repeating the
     # command word there would be parsed as a model argument.
+    # shellcheck disable=SC1003
     grep -qE '^\s+llama-server \\' <<<"$amd" || { fail "amd fixture lost the llama-server command word"; return; }
+    # shellcheck disable=SC1003
     grep -qE '^\s+llama-server \\' <<<"$nvidia" && { fail "nvidia fixture must not name llama-server (it is the ENTRYPOINT)"; return; }
 
     pass "engine, GPU flags and command word all follow runtime.*"
@@ -680,20 +736,26 @@ test_unit_loads_models_without_mmap_by_its_current_name() {
     unit=$(render_unit amd)
     grep -q -- '--no-mmap' <<<"$unit" && { fail "unit still passes the removed --no-mmap"; return; }
     grep -q -- '-lm none' <<<"$unit"  || { fail "unit does not pass -lm none"; return; }
+    # shellcheck disable=SC2016
     grep -q -- '--reasoning-budget ${REASONING_BUDGET}' <<<"$unit" || { fail "unit does not cap reasoning"; return; }
+    # shellcheck disable=SC2016
     grep -q -- '--reasoning ${REASONING}' <<<"$unit" || { fail "unit does not set the reasoning mode"; return; }
+    # shellcheck disable=SC2016
     grep -q -- '--reasoning-budget-message "${REASONING_BUDGET_MESSAGE}"' <<<"$unit" || { fail "unit does not end capped reasoning with the message"; return; }
     pass "mmap disabled by -lm none, reasoning capped"
 }
 
 test_unit_drafts_with_the_current_speculative_flags() {
     echo "TEST: a draft model runs with --spec-type and --spec-draft-n-max, not the removed --draft-max"
-    local unit
+    local unit out spec
     unit=$(render_unit amd)
     grep -q -- '--draft-max' <<<"$unit" && { fail "unit still passes the removed --draft-max"; return; }
+    # shellcheck disable=SC2016
     grep -q -- '--spec-type $SPEC_TYPE -md /models/$DRAFT_MODEL --spec-draft-n-max $DRAFT_MAX' <<<"$unit" \
         || { fail "unit does not pass the speculative type and draft count"; return; }
-    [[ "$(conf_val "$(render amd overridden)" SPEC_TYPE)" == "draft-mtp" ]] \
+    out=$(render amd overridden)
+    spec=$(conf_val "$out" SPEC_TYPE)
+    [[ "$spec" == "draft-mtp" ]] \
         || { fail "spec_type override ignored"; return; }
     pass "speculative decoding uses the current flags"
 }
@@ -729,21 +791,24 @@ test_router_has_a_backend_for_every_instance() {
 
 test_comfyui_is_published_on_loopback_only() {
     echo "TEST: ComfyUI publishes one port, on loopback"
-    local unit
+    local unit published
     unit=$(render amd comfyui)
     grep -q -- '-p 127.0.0.1:8188:8188' <<<"$unit" || { fail "ComfyUI is not published on loopback 8188"; return; }
-    [[ $(grep -c -- ' -p ' <<<"$unit") == 1 ]] || { fail "ComfyUI publishes more than one port"; return; }
+    published=$(grep -c -- ' -p ' <<<"$unit")
+    [[ $published == 1 ]] || { fail "ComfyUI publishes more than one port"; return; }
     pass "loopback only"
 }
 
 test_tunnel_routes_each_hostname_then_refuses_the_rest() {
     echo "TEST: the tunnel routes each hostname to its local service, and 404s anything else"
-    local cfg
+    local cfg tunnel ingress
     cfg=$(render_tunnel_config TUNNEL-ID /etc/cloudflared/TUNNEL-ID.json \
         llm.example=http://localhost:8080 comfyui-api.example=http://127.0.0.1:8189)
-    [[ "$(yq '.tunnel' <<<"$cfg")" == TUNNEL-ID ]] || { fail "tunnel id lost: $cfg"; return; }
-    [[ "$(yq -o=json -I=0 '.ingress' <<<"$cfg")" == '[{"hostname":"llm.example","service":"http://localhost:8080"},{"hostname":"comfyui-api.example","service":"http://127.0.0.1:8189"},{"service":"http_status:404"}]' ]] \
-        || { fail "ingress is $(yq -o=json -I=0 '.ingress' <<<"$cfg")"; return; }
+    tunnel=$(yq '.tunnel' <<<"$cfg")
+    [[ "$tunnel" == TUNNEL-ID ]] || { fail "tunnel id lost: $cfg"; return; }
+    ingress=$(yq -o=json -I=0 '.ingress' <<<"$cfg")
+    [[ "$ingress" == '[{"hostname":"llm.example","service":"http://localhost:8080"},{"hostname":"comfyui-api.example","service":"http://127.0.0.1:8189"},{"service":"http_status:404"}]' ]] \
+        || { fail "ingress is $ingress"; return; }
     pass "every hostname routed, the rest refused"
 }
 
@@ -778,7 +843,9 @@ test_unit_leaves_per_instance_values_to_systemd() {
     echo "TEST: the shared unit references \${VAR}, never a concrete instance value"
     local out
     out=$(render_unit amd)
+    # shellcheck disable=SC2016
     grep -q -- '-c ${CONTEXT_SIZE}' <<<"$out" || { fail "-c was not left as \${CONTEXT_SIZE}"; return; }
+    # shellcheck disable=SC2016
     grep -q -- '-np ${PARALLEL_SLOTS}' <<<"$out" || { fail "-np was not left as \${PARALLEL_SLOTS}"; return; }
     # 65536 is amd/base's derived total; finding it here would mean it got baked in.
     if grep -qE -- '-c[[:space:]]+[0-9]+' <<<"$out"; then
@@ -826,6 +893,7 @@ accept_goldens() {
     rm -f "$GOLDEN"/*.conf "$GOLDEN"/*.unit 2>/dev/null
     local pair
     for pair in "amd base" "amd overridden" "nvidia shared"; do
+        # shellcheck disable=SC2086
         set -- $pair
         render "$1" "$2" > "$GOLDEN/$1.$2.conf"
         echo "wrote $GOLDEN/$1.$2.conf"

@@ -7,6 +7,7 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck disable=SC2164
 cd "$SCRIPT_DIR/.."
 # shellcheck source=scripts/lib/common.sh
 source "$SCRIPT_DIR/lib/common.sh"
@@ -20,7 +21,11 @@ bad() { echo -e "  ${RED}FAIL${NC} $*"; FAILED=$((FAILED + 1)); }
 
 assert_eq() {
     local label="$1" got="$2" want="$3"
-    [[ "$got" == "$want" ]] && ok "$label = $got" || bad "$label: want '$want', got '$got'"
+    if [[ "$got" == "$want" ]]; then
+        ok "$label = $got"
+    else
+        bad "$label: want '$want', got '$got'"
+    fi
 }
 
 # Does a streamed tool call actually work end to end?
@@ -39,7 +44,7 @@ assert_eq() {
 # Reassembling the streamed argument deltas also catches the live class of
 # upstream bugs where a partial fragment like `{` is flushed before a 500.
 assert_streamed_tool_call() {
-    local name="$1" port="$2" key="$3" extra="${4:-{\}}" label="${5:-streamed tool call}" body out args fr
+    local name="$1" port="$2" key="$3" extra="${4:-{\}}" label="${5:-streamed tool call}" body quoted_body out args fr
     body=$(jq -nc --arg m "$name" --argjson mt "$((INST_REASONING_BUDGET + 256))" --argjson extra "$extra" '{
         model: $m, stream: true, max_tokens: $mt, tool_choice: "required",
         messages: [{role: "user", content: "What is the weather in Paris?"}],
@@ -50,8 +55,9 @@ assert_streamed_tool_call() {
                          properties: {city: {type: "string"}},
                          required: ["city"]}}}]} + $extra')
 
+    quoted_body=$(_shq "$body")
     out=$(remote_exec "curl -s --max-time 120 -H 'Authorization: Bearer $key' \
-        -H 'Content-Type: application/json' -d $(_shq "$body") \
+        -H 'Content-Type: application/json' -d $quoted_body \
         http://127.0.0.1:$port/v1/chat/completions" 2>/dev/null || echo "")
 
     if [[ -z "$out" ]]; then
@@ -60,7 +66,9 @@ assert_streamed_tool_call() {
     fi
     # Errors come back as a JSON object, not an SSE stream.
     if grep -qE '"error"|requires --jinja|Failed to parse input' <<<"$out"; then
-        bad "streamed tool call rejected: $(grep -oE '"message":"[^"]{0,120}' <<<"$out" | head -1)"
+        local message
+        message=$(grep -oE '"message":"[^"]{0,120}' <<<"$out" | head -1)
+        bad "streamed tool call rejected: $message"
         return
     fi
 
@@ -70,7 +78,9 @@ assert_streamed_tool_call() {
     fr=$(jq -r 'select(.choices[0].finish_reason != null) | .choices[0].finish_reason' <<<"$frames" 2>/dev/null | head -1)
 
     if [[ -z "$args" ]]; then
-        bad "$label produced no tool_calls arguments (finish_reason=${fr:-none}) content=[$(jq -rj '.choices[0].delta.content // empty' <<<"$frames" 2>/dev/null | head -c 300)]"
+        local content
+        content=$(jq -rj '.choices[0].delta.content // empty' <<<"$frames" 2>/dev/null | head -c 300)
+        bad "$label produced no tool_calls arguments (finish_reason=${fr:-none}) content=[$content]"
         return
     fi
     if ! jq -e 'has("city")' <<<"$args" >/dev/null 2>&1; then
@@ -95,6 +105,7 @@ assert_streamed_tool_call() {
 # so through a tool call, the shape a client uses.
 assert_image_seen() {
     local name="$1" port="$2" key="$3" label="$4" image="$5" question="$6" want="$7" body out word
+    # shellcheck disable=SC2312
     body=$(jq -nc --arg m "$name" --argjson mt "$((INST_REASONING_BUDGET + 256))" --arg q "$question" \
         --arg mime "image/${image##*.}" \
         --rawfile b64 <(base64 < "$image" | tr -d '\n') '("data:" + $mime + ";base64," + $b64) as $img | {
@@ -113,14 +124,16 @@ assert_image_seen() {
     if [[ "${word^^}" =~ ^($want)$ ]]; then
         ok "$label: the model saw \"$word\" through a tool call"
     else
-        bad "$label: want $want, got [${word:-$(jq -c '.error // .choices[0].message' <<<"$out" 2>/dev/null | head -c 200)}]"
+        local reply
+        reply=$(jq -c '.error // .choices[0].message' <<<"$out" 2>/dev/null | head -c 200)
+        bad "$label: want $want, got [${word:-$reply}]"
     fi
 }
 
 # A client may send earlier thinking back as reasoning_content; the template must
 # put it back inside <think>, across turns.
 assert_replays_reasoning() {
-    local port="$1" key="$2" body prompt
+    local port="$1" key="$2" body quoted_body prompt
     body=$(jq -nc '{messages: [
         {role: "user", content: "What is the weather in Paris?"},
         {role: "assistant", content: "", reasoning_content: "replay-marker-tool",
@@ -129,8 +142,9 @@ assert_replays_reasoning() {
         {role: "tool", tool_call_id: "c1", content: "sunny"},
         {role: "assistant", content: "It is sunny.", reasoning_content: "replay-marker-answer"},
         {role: "user", content: "And tomorrow?"}]}')
+    quoted_body=$(_shq "$body")
     prompt=$(remote_exec "curl -s --max-time 30 -H 'Authorization: Bearer $key' \
-        -H 'Content-Type: application/json' -d $(_shq "$body") \
+        -H 'Content-Type: application/json' -d $quoted_body \
         http://127.0.0.1:$port/apply-template" 2>/dev/null | jq -r '.prompt // empty' 2>/dev/null)
     for m in replay-marker-tool replay-marker-answer; do
         if tr -s '[:space:]' ' ' <<<"$prompt" | grep -Eq "<think> ?$m ?</think>"; then
@@ -150,24 +164,44 @@ if [[ "$RUNTIME_GPU" == "amd" ]]; then
     gib() { remote_exec "cat /sys/class/drm/card*/device/$1 2>/dev/null | sort -n | tail -1" | awk '{printf "%d", $1/1073741824}'; }
     vram=$(gib mem_info_vram_total)
     gtt=$(gib mem_info_gtt_total)
-    ((vram <= 2)) && ok "BIOS carve-out is ${vram} GiB" \
-        || bad "BIOS carve-out is ${vram} GiB; set the UMA frame buffer to its minimum"
-    ((gtt >= 110)) && ok "GTT is ${gtt} GiB" || bad "GTT is ${gtt} GiB, want at least 110"
+    if ((vram <= 2)); then
+        ok "BIOS carve-out is ${vram} GiB"
+    else
+        bad "BIOS carve-out is ${vram} GiB; set the UMA frame buffer to its minimum"
+    fi
+    if ((gtt >= 110)); then
+        ok "GTT is ${gtt} GiB"
+    else
+        bad "GTT is ${gtt} GiB, want at least 110"
+    fi
     ram=$(remote_exec "awk '/^MemTotal/ {printf \"%d\", \$2/1048576}' /proc/meminfo")
-    ((ram - gtt >= 12)) && ok "the system keeps $((ram - gtt)) GiB the GPU cannot take" \
-        || bad "the GPU may take ${gtt} of ${ram} GiB, leaving the system $((ram - gtt)); want at least 12"
+    if ((ram - gtt >= 12)); then
+        ok "the system keeps $((ram - gtt)) GiB the GPU cannot take"
+    else
+        bad "the GPU may take ${gtt} of ${ram} GiB, leaving the system $((ram - gtt)); want at least 12"
+    fi
     for arg in amd_iommu=off amdgpu.gttsize; do
-        [[ "$cmdline" == *"$arg"* ]] && bad "kernel cmdline still has $arg" || ok "kernel cmdline has no $arg"
+        if [[ "$cmdline" == *"$arg"* ]]; then
+            bad "kernel cmdline still has $arg"
+        else
+            ok "kernel cmdline has no $arg"
+        fi
     done
     gtt_free=$((gtt - $(gib mem_info_gtt_used)))
-    ((gtt_free >= GTT_FREE_FLOOR_GIB)) && ok "free GTT is ${gtt_free} GiB" \
-        || bad "free GTT is ${gtt_free} GiB, want at least $GTT_FREE_FLOOR_GIB"
+    if ((gtt_free >= GTT_FREE_FLOOR_GIB)); then
+        ok "free GTT is ${gtt_free} GiB"
+    else
+        bad "free GTT is ${gtt_free} GiB, want at least $GTT_FREE_FLOOR_GIB"
+    fi
     echo ""
 fi
 
 mem_available=$(remote_exec "awk '/^MemAvailable/ {printf \"%d\", \$2/1048576}' /proc/meminfo")
-((mem_available >= MEM_AVAILABLE_FLOOR_GIB)) && ok "MemAvailable is ${mem_available} GiB" \
-    || bad "MemAvailable is ${mem_available} GiB, want at least $MEM_AVAILABLE_FLOOR_GIB"
+if ((mem_available >= MEM_AVAILABLE_FLOOR_GIB)); then
+    ok "MemAvailable is ${mem_available} GiB"
+else
+    bad "MemAvailable is ${mem_available} GiB, want at least $MEM_AVAILABLE_FLOOR_GIB"
+fi
 echo ""
 
 check_comfyui_is_published() {
@@ -186,8 +220,11 @@ check_comfyui_is_published() {
 check_comfyui_generates_on_the_gpu() {
     local comfy="http://127.0.0.1:$COMFYUI_PORT" device id start image file png
     device=$(remote_exec "curl -s $comfy/system_stats" | jq -r '.devices[0].type // "none"')
-    [[ "$device" != cpu && "$device" != none ]] && ok "ComfyUI runs on $device" \
-        || bad "ComfyUI runs on $device, want a GPU"
+    if [[ "$device" != cpu && "$device" != none ]]; then
+        ok "ComfyUI runs on $device"
+    else
+        bad "ComfyUI runs on $device, want a GPU"
+    fi
 
     file=$(mktemp)
     comfyui_render "smoke generation" "$(<tests/fixtures/comfyui/smoke.api.json)" "$file" \
@@ -196,14 +233,15 @@ check_comfyui_generates_on_the_gpu() {
 }
 
 comfyui_render() {
-    local label="$1" workflow="$2" out="$3" comfy="http://127.0.0.1:$COMFYUI_PORT" id entry error image start
+    local label="$1" workflow="$2" out="$3" comfy="http://127.0.0.1:$COMFYUI_PORT" id entry error image start now
     id=$(jq -c '{prompt: .}' <<<"$workflow" \
         | remote_exec "curl -s -H 'Content-Type: application/json' --data-binary @- $comfy/prompt" \
         | jq -r '.prompt_id // empty')
     [[ -n "$id" ]] || { bad "ComfyUI refused the $label workflow"; return 1; }
     start=$(date +%s)
     until entry=$(remote_exec "curl -s $comfy/history/$id" | jq -c --arg id "$id" '.[$id] // empty') && [[ -n "$entry" ]]; do
-        (($(date +%s) - start < 600)) || { bad "$label did not finish in 600s"; return 1; }
+        now=$(date +%s)
+        ((now - start < 600)) || { bad "$label did not finish in 600s"; return 1; }
         sleep 3
     done
     error=$(jq -r '.status.messages[]? | select(.[0] == "execution_error") | .[1].exception_message' <<<"$entry")
@@ -220,28 +258,35 @@ assert_router_model_sees() {
 }
 
 middle_frame() {
-    local clip="$1" out="$2" name
+    local clip="$1" out="$2" name workflow
     name=$(remote_exec "cat > /tmp/verify-clip.webp && curl -s -F image=@/tmp/verify-clip.webp -F overwrite=true http://127.0.0.1:$COMFYUI_PORT/upload/image" <"$clip" \
         | jq -r '.name // empty')
     [[ -n "$name" ]] || { bad "ComfyUI refused the clip upload"; return 1; }
-    comfyui_render "frame extraction" "$(jq -nc --arg n "$name" '{
+    workflow=$(jq -nc --arg n "$name" '{
         "1": {class_type: "LoadImage", inputs: {image: $n}},
         "2": {class_type: "ImageFromBatch", inputs: {image: ["1", 0], batch_index: 12, length: 1}},
-        "3": {class_type: "SaveImage", inputs: {images: ["2", 0], filename_prefix: "verify-frame"}}}')" "$out"
+        "3": {class_type: "SaveImage", inputs: {images: ["2", 0], filename_prefix: "verify-frame"}}}')
+    comfyui_render "frame extraction" "$workflow" "$out"
 }
 
 assert_real_256_png() {
     local label="$1" file="$2" png bytes
     png=$(xxd -p -s 16 -l 8 "$file")
-    [[ "$png" == 0000010000000100 ]] && ok "$label is a 256x256 PNG" \
-        || bad "$label is not a 256x256 PNG (IHDR $png)"
+    if [[ "$png" == 0000010000000100 ]]; then
+        ok "$label is a 256x256 PNG"
+    else
+        bad "$label is not a 256x256 PNG (IHDR $png)"
+    fi
     bytes=$(($(wc -c <"$file")))
-    ((bytes > 20000)) && ok "$label has detail ($bytes bytes)" \
-        || bad "$label is $bytes bytes, too small to be a real image"
+    if ((bytes > 20000)); then
+        ok "$label has detail ($bytes bytes)"
+    else
+        bad "$label is $bytes bytes, too small to be a real image"
+    fi
 }
 
 check_comfyui_mcp_generates() {
-    local mcp="https://${COMFYUI_API_HOST:-}/mcp" code file
+    local mcp="https://${COMFYUI_API_HOST:-}/mcp" code file viewer
     [[ -n "${COMFYUI_MCP_KEY:-}" ]] || { bad "COMFYUI_MCP_KEY must be set in the env file"; return; }
     code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 -X POST "$mcp")
     assert_eq "MCP without the key" "$code" 401
@@ -256,27 +301,36 @@ check_comfyui_mcp_generates() {
     check_comfyui_mcp_edits_an_upload "$file"
     rm -f "$file"
 
-    assert_eq "MCP viewer, which shows the picture in the chat" \
-        "$(mcp_rpc resources/read '{"uri":"ui://comfyui/viewer"}' | jq -r '.contents[0].mimeType')" "text/html;profile=mcp-app"
+    viewer=$(mcp_rpc resources/read '{"uri":"ui://comfyui/viewer"}' | jq -r '.contents[0].mimeType')
+    assert_eq "MCP viewer, which shows the picture in the chat" "$viewer" "text/html;profile=mcp-app"
 }
 
 check_comfyui_mcp_edits_an_upload() {
-    local picture="$1" link image result edited
+    local picture="$1" link image result edited reuse_code edit_args magic preview
     link=$(mcp_call upload_link '{}' | jq -r '.content[0].text' | grep -o 'https://[^ ]*/upload/[^ ]*')
     [[ -n "$link" ]] || { bad "MCP upload_link gave no link"; return; }
     image=$(curl -sf --max-time 60 -T "$picture" "$link" | jq -r '.image_id // empty')
-    [[ -n "$image" ]] && ok "MCP upload stored the picture as $image" || { bad "MCP upload was refused"; return; }
-    assert_eq "MCP upload link used twice" "$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 -T "$picture" "$link")" 403
+    if [[ -n "$image" ]]; then
+        ok "MCP upload stored the picture as $image"
+    else
+        bad "MCP upload was refused"
+        return
+    fi
+    reuse_code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 -T "$picture" "$link")
+    assert_eq "MCP upload link used twice" "$reuse_code" 403
 
-    result=$(mcp_finished edit "$(jq -nc --arg i "$image" '{prompt: "make the apple bright blue", images: [$i]}')")
+    edit_args=$(jq -nc --arg i "$image" '{prompt: "make the apple bright blue", images: [$i]}')
+    result=$(mcp_finished edit "$edit_args")
     edited=$(mktemp)
     jq -r '._meta.image | select(.mimeType == "image/png") | .data' <<<"$result" | base64 -d >"$edited" 2>/dev/null
-    if [[ "$(xxd -p -l 8 "$edited")" == 89504e470d0a1a0a ]]; then
+    magic=$(xxd -p -l 8 "$edited")
+    if [[ "$magic" == 89504e470d0a1a0a ]]; then
         ok "MCP edit is a PNG"
         assert_router_model_sees "MCP edit follows its instruction" "$edited" \
             "Record in one word the color of the apple." 'BLUE'
     else
-        bad "MCP edit is not a PNG: $(head -c 200 <<<"$result")"
+        preview=$(head -c 200 <<<"$result")
+        bad "MCP edit is not a PNG: $preview"
     fi
     rm -f "$edited"
     check_comfyui_mcp_cuts_out "$image"
@@ -285,43 +339,63 @@ check_comfyui_mcp_edits_an_upload() {
 }
 
 check_comfyui_mcp_talks() {
-    local tone link audio result start talk streams lengths
+    local tone link audio result start talk streams lengths talk_args now preview
     tone=$(mktemp)
     remote_exec "$FFMPEG_DIR/ffmpeg -v error -f lavfi -i sine=frequency=220:duration=3 -f wav -" >"$tone" 2>/dev/null
     link=$(mcp_call upload_link '{}' | jq -r '.content[0].text' | grep -o 'https://[^ ]*/upload/[^ ]*')
     audio=$(curl -sf --max-time 60 -T "$tone" "$link" | jq -r '.audio_id // empty')
     rm -f "$tone"
-    [[ -n "$audio" ]] && ok "MCP upload stored the voice clip as $audio" || { bad "MCP upload refused the voice clip"; return; }
+    if [[ -n "$audio" ]]; then
+        ok "MCP upload stored the voice clip as $audio"
+    else
+        bad "MCP upload refused the voice clip"
+        return
+    fi
 
     start=$(date +%s)
-    result=$(mcp_finished talk "$(jq -nc --arg i "$1" --arg a "$audio" '{image: $i, audio: $a, prompt: "an apple on a table"}')")
+    talk_args=$(jq -nc --arg i "$1" --arg a "$audio" '{image: $i, audio: $a, prompt: "an apple on a table"}')
+    result=$(mcp_finished talk "$talk_args")
     talk=$(mktemp)
     jq -r '._meta.image | select(.mimeType == "video/mp4") | .data' <<<"$result" | base64 -d >"$talk" 2>/dev/null
-    [[ -s "$talk" ]] && ok "MCP talk is an MP4, made in $(($(date +%s) - start))s" \
-        || { bad "MCP talk is not an MP4: $(head -c 200 <<<"$result")"; rm -f "$talk"; return; }
+    if [[ -s "$talk" ]]; then
+        now=$(date +%s)
+        ok "MCP talk is an MP4, made in $((now - start))s"
+    else
+        preview=$(head -c 200 <<<"$result")
+        bad "MCP talk is not an MP4: $preview"
+        rm -f "$talk"
+        return
+    fi
     streams=$(remote_exec "cat > /tmp/verify-talk.mp4 && $FFMPEG_DIR/ffprobe -v error -show_entries stream=codec_type -of csv=p=0 /tmp/verify-talk.mp4 | sort | tr '\n' ' '" <"$talk")
     assert_eq "MCP talk streams" "$streams" "audio video "
     lengths=$(remote_exec "for s in a:0 v:0; do $FFMPEG_DIR/ffprobe -v error -select_streams \$s -show_entries stream=duration -of csv=p=0 /tmp/verify-talk.mp4; done | tr '\n' ' '")
-    awk '{exit !($1 - $2 < 0.5 && $2 - $1 < 0.5)}' <<<"$lengths" \
-        && ok "MCP talk video lasts as long as its sound ($lengths)" || bad "MCP talk video and sound lengths differ: $lengths"
+    if awk '{exit !($1 - $2 < 0.5 && $2 - $1 < 0.5)}' <<<"$lengths"; then
+        ok "MCP talk video lasts as long as its sound ($lengths)"
+    else
+        bad "MCP talk video and sound lengths differ: $lengths"
+    fi
     rm -f "$talk"
 }
 
 check_comfyui_mcp_animates() {
-    local result start file frame
+    local result start file frame animate_args magic now preview
     start=$(date +%s)
-    result=$(mcp_finished animate "$(jq -nc --arg i "$1" '{image: $i, prompt: "the camera slowly circles the apple", seconds: 1}')")
+    animate_args=$(jq -nc --arg i "$1" '{image: $i, prompt: "the camera slowly circles the apple", seconds: 1}')
+    result=$(mcp_finished animate "$animate_args")
     file=$(mktemp)
     jq -r '._meta.image | select(.mimeType == "image/webp") | .data' <<<"$result" | base64 -d >"$file" 2>/dev/null
-    if [[ "$(head -c 4 "$file")" == RIFF ]] && grep -q ANIM "$file"; then
-        ok "MCP animate is an animated WebP, made in $(($(date +%s) - start))s"
+    magic=$(head -c 4 "$file")
+    if [[ "$magic" == RIFF ]] && grep -q ANIM "$file"; then
+        now=$(date +%s)
+        ok "MCP animate is an animated WebP, made in $((now - start))s"
         frame=$(mktemp)
         middle_frame "$file" "$frame" \
             && assert_router_model_sees "MCP animate keeps the picture" "$frame" \
                 "Record in one word the main object in this scene." 'APPLES?'
         rm -f "$frame"
     else
-        bad "MCP animate is not an animated WebP: $(head -c 200 <<<"$result")"
+        preview=$(head -c 200 <<<"$result")
+        bad "MCP animate is not an animated WebP: $preview"
     fi
     rm -f "$file"
 }
@@ -334,29 +408,36 @@ print(picture.getpixel((0, 0))[3], picture.getpixel((picture.width // 2, picture
 }
 
 check_comfyui_mcp_cuts_out() {
-    local result cutout alpha
-    result=$(mcp_finished remove_background "$(jq -nc --arg i "$1" '{image: $i}')")
+    local result cutout alpha cutout_args
+    cutout_args=$(jq -nc --arg i "$1" '{image: $i}')
+    result=$(mcp_finished remove_background "$cutout_args")
     cutout=$(mktemp)
     jq -r '._meta.downloads[0].data // empty' <<<"$result" | base64 -d >"$cutout" 2>/dev/null
     alpha=$(alpha_at_corner_and_center "$cutout" 2>&1)
-    awk '{exit !($1 == 0 && $2 >= 250)}' <<<"$alpha" \
-        && ok "MCP cutout is transparent at the corner and opaque at the center ($alpha)" \
-        || bad "MCP cutout alpha at the corner and the center is $alpha, want 0 and at least 250"
+    if awk '{exit !($1 == 0 && $2 >= 250)}' <<<"$alpha"; then
+        ok "MCP cutout is transparent at the corner and opaque at the center ($alpha)"
+    else
+        bad "MCP cutout alpha at the corner and the center is $alpha, want 0 and at least 250"
+    fi
     rm -f "$cutout"
 }
 
 check_comfyui_mcp_draws_a_logo() {
-    local result png svg
+    local result png svg corner_alpha svg_head svg_bytes preview
     result=$(mcp_finished logo '{"description":"a red rocket","text":"ACME"}')
     png=$(mktemp)
     svg=$(mktemp)
     jq -r '._meta.downloads[] | select(.name == "logo.png") | .data' <<<"$result" | base64 -d >"$png" 2>/dev/null
     jq -r '._meta.downloads[] | select(.name == "logo.svg") | .data' <<<"$result" | base64 -d >"$svg" 2>/dev/null
-    assert_eq "MCP logo alpha at the corner" "$(alpha_at_corner_and_center "$png" 2>&1 | cut -d' ' -f1)" "0"
-    if [[ "$(head -c 5 "$svg")" == "<?xml" ]] && grep -q "<path" "$svg"; then
-        ok "MCP logo has an SVG traced by vtracer ($(wc -c <"$svg" | tr -d ' ') bytes)"
+    corner_alpha=$(alpha_at_corner_and_center "$png" 2>&1 | cut -d' ' -f1)
+    assert_eq "MCP logo alpha at the corner" "$corner_alpha" "0"
+    svg_head=$(head -c 5 "$svg")
+    if [[ "$svg_head" == "<?xml" ]] && grep -q "<path" "$svg"; then
+        svg_bytes=$(wc -c <"$svg" | tr -d ' ')
+        ok "MCP logo has an SVG traced by vtracer ($svg_bytes bytes)"
     else
-        bad "MCP logo has no SVG: $(head -c 200 <<<"$result")"
+        preview=$(head -c 200 <<<"$result")
+        bad "MCP logo has no SVG: $preview"
     fi
     assert_router_model_sees "MCP logo draws its text" "$png" "Record the word written in this logo." 'ACME'
     rm -f "$png" "$svg"
@@ -372,50 +453,64 @@ mcp_rpc() {
 }
 
 mcp_call() {
-    mcp_rpc tools/call "$(jq -nc --arg t "$1" --argjson a "$2" '{name: $t, arguments: $a}')"
+    local call
+    call=$(jq -nc --arg t "$1" --argjson a "$2" '{name: $t, arguments: $a}')
+    mcp_rpc tools/call "$call"
 }
 
 mcp_finished() {
-    local start result job
+    local start result job now job_args
     start=$(date +%s)
     result=$(mcp_call "$1" "$2")
     while job=$(jq -r '.content[0].text // "" | capture("job_id \"(?<id>[^\"]+)\"").id // empty' <<<"$result") && [[ -n "$job" ]]; do
-        (($(date +%s) - start < 1200)) || { echo '{"error": "did not finish in 1200s"}'; return; }
-        result=$(mcp_call get_job "$(jq -nc --arg j "$job" '{job_id: $j}')")
+        now=$(date +%s)
+        ((now - start < 1200)) || { echo '{"error": "did not finish in 1200s"}'; return; }
+        job_args=$(jq -nc --arg j "$job" '{job_id: $j}')
+        result=$(mcp_call get_job "$job_args")
     done
     echo "$result"
 }
 
 check_comfyui_mcp_draws_a_comic() {
-    local result start file
+    local result start file magic now preview
     start=$(date +%s)
     result=$(mcp_finished comic '{"panels":[{"scene":"a stick figure waving","lines":[{"speaker":"ALICE","text":"Hello world"}]}]}')
     file=$(mktemp)
     jq -r '._meta.image | select(.mimeType == "image/png") | .data' <<<"$result" | base64 -d >"$file" 2>/dev/null
-    if [[ "$(xxd -p -l 8 "$file")" == 89504e470d0a1a0a ]]; then
-        ok "MCP comic is a PNG, drawn in $(($(date +%s) - start))s"
+    magic=$(xxd -p -l 8 "$file")
+    if [[ "$magic" == 89504e470d0a1a0a ]]; then
+        now=$(date +%s)
+        ok "MCP comic is a PNG, drawn in $((now - start))s"
         assert_router_model_sees "MCP comic letters its dialogue" "$file" \
             "Record the first word ALICE says in this comic." 'HELLO'
     else
-        bad "MCP comic is not a PNG: $(head -c 200 <<<"$result")"
+        preview=$(head -c 200 <<<"$result")
+        bad "MCP comic is not a PNG: $preview"
     fi
     rm -f "$file"
 }
 
 check_comfyui_mcp_makes_video() {
-    local result start file bytes frame
+    local result start file bytes frame riff webp now preview
     start=$(date +%s)
     result=$(mcp_finished video '{"prompt":"ocean waves rolling onto a sandy beach","seconds":1}')
     file=$(mktemp)
     jq -r '._meta.image | select(.mimeType == "image/webp") | .data' <<<"$result" | base64 -d >"$file" 2>/dev/null
-    if [[ "$(head -c 4 "$file")" == RIFF && "$(head -c 12 "$file" | tail -c 4)" == WEBP ]] && grep -q ANIM "$file"; then
-        ok "MCP video is an animated WebP, made in $(($(date +%s) - start))s"
+    riff=$(head -c 4 "$file")
+    webp=$(head -c 12 "$file" | tail -c 4)
+    if [[ "$riff" == RIFF && "$webp" == WEBP ]] && grep -q ANIM "$file"; then
+        now=$(date +%s)
+        ok "MCP video is an animated WebP, made in $((now - start))s"
     else
-        bad "MCP video is not an animated WebP: $(head -c 200 <<<"$result")"
+        preview=$(head -c 200 <<<"$result")
+        bad "MCP video is not an animated WebP: $preview"
     fi
     bytes=$(($(wc -c <"$file")))
-    ((bytes > 20000)) && ok "MCP video has detail ($bytes bytes)" \
-        || bad "MCP video is $bytes bytes, too small to be a real clip"
+    if ((bytes > 20000)); then
+        ok "MCP video has detail ($bytes bytes)"
+    else
+        bad "MCP video is $bytes bytes, too small to be a real clip"
+    fi
     frame=$(mktemp)
     middle_frame "$file" "$frame" \
         && assert_router_model_sees "MCP video shows its prompt" "$frame" \
@@ -426,19 +521,22 @@ check_comfyui_mcp_makes_video() {
 if [[ "$COMFYUI_CONFIGURED" == true ]]; then
     echo -e "${YELLOW}comfyui${NC}"
     if [[ "$COMFYUI_ENABLED" == true ]]; then
-        assert_eq "systemd active" "$(remote_exec "systemctl is-active comfyui" 2>/dev/null)" "active"
+        comfyui_state=$(remote_exec "systemctl is-active comfyui" 2>/dev/null)
+        assert_eq "systemd active" "$comfyui_state" "active"
+        lockup_timeout=$(remote_exec "cat /sys/module/amdgpu/parameters/lockup_timeout" 2>/dev/null)
         assert_eq "GPU lockup timeout ms, so a long ComfyUI kernel cannot get the LLM's queue reset" \
-            "$(remote_exec "cat /sys/module/amdgpu/parameters/lockup_timeout" 2>/dev/null)" "10000"
+            "$lockup_timeout" "10000"
         check_comfyui_generates_on_the_gpu
         check_comfyui_is_published
         check_comfyui_mcp_generates
         check_comfyui_mcp_makes_video
         check_comfyui_mcp_draws_a_comic
-        assert_eq "vtracer is the pinned build" \
-            "$(remote_exec "test -x $VTRACER_DIR/vtracer && cat $VTRACER_DIR/.sha256" 2>/dev/null)" "$VTRACER_SHA256"
+        vtracer_sha=$(remote_exec "test -x $VTRACER_DIR/vtracer && cat $VTRACER_DIR/.sha256" 2>/dev/null)
+        assert_eq "vtracer is the pinned build" "$vtracer_sha" "$VTRACER_SHA256"
         check_comfyui_mcp_draws_a_logo
     else
-        assert_eq "systemd active" "$(remote_exec "systemctl is-active comfyui" 2>/dev/null)" "inactive"
+        comfyui_state=$(remote_exec "systemctl is-active comfyui" 2>/dev/null)
+        assert_eq "systemd active" "$comfyui_state" "inactive"
     fi
     echo ""
 fi
@@ -448,13 +546,18 @@ for name in "${INSTANCE_NAMES[@]}"; do
     echo -e "${YELLOW}$name${NC} (port $INST_PORT)"
 
     unit="llama-server@$name"
-    assert_eq "systemd active" "$(remote_exec "systemctl is-active $unit" 2>/dev/null)" "active"
+    unit_state=$(remote_exec "systemctl is-active $unit" 2>/dev/null)
+    assert_eq "systemd active" "$unit_state" "active"
 
     conf="$INSTANCES_DIR/$name.conf"
-    assert_eq "conf CONTEXT_SIZE"   "$(remote_conf_value "$conf" CONTEXT_SIZE)"   "$INST_TOTAL_CONTEXT"
-    assert_eq "conf PARALLEL_SLOTS" "$(remote_conf_value "$conf" PARALLEL_SLOTS)" "$INST_PARALLEL_SLOTS"
-    assert_eq "conf CACHE_TYPE_K"   "$(remote_conf_value "$conf" CACHE_TYPE_K)"   "$INST_CACHE_TYPE_K"
-    assert_eq "conf MODEL_FILE"     "$(remote_conf_value "$conf" MODEL_FILE)"     "$INST_MODEL_FILE"
+    conf_value=$(remote_conf_value "$conf" CONTEXT_SIZE)
+    assert_eq "conf CONTEXT_SIZE"   "$conf_value" "$INST_TOTAL_CONTEXT"
+    conf_value=$(remote_conf_value "$conf" PARALLEL_SLOTS)
+    assert_eq "conf PARALLEL_SLOTS" "$conf_value" "$INST_PARALLEL_SLOTS"
+    conf_value=$(remote_conf_value "$conf" CACHE_TYPE_K)
+    assert_eq "conf CACHE_TYPE_K"   "$conf_value" "$INST_CACHE_TYPE_K"
+    conf_value=$(remote_conf_value "$conf" MODEL_FILE)
+    assert_eq "conf MODEL_FILE"     "$conf_value" "$INST_MODEL_FILE"
 
     # The running process, not just the file on disk.
     #
@@ -466,10 +569,14 @@ for name in "${INSTANCE_NAMES[@]}"; do
     if [[ -z "$cmdline" ]]; then
         bad "could not read the live cmdline"
     else
-        assert_eq "live -c"  "$(cmdline_arg -c "$cmdline")"  "$INST_TOTAL_CONTEXT"
-        assert_eq "live -np" "$(cmdline_arg -np "$cmdline")" "$INST_PARALLEL_SLOTS"
-        assert_eq "live --reasoning-budget" "$(cmdline_arg --reasoning-budget "$cmdline")" "$INST_REASONING_BUDGET"
-        assert_eq "live --cache-ram MiB" "$(cmdline_arg --cache-ram "$cmdline")" "${INST_CACHE_RAM:-unset}"
+        live_value=$(cmdline_arg -c "$cmdline")
+        assert_eq "live -c"  "$live_value"  "$INST_TOTAL_CONTEXT"
+        live_value=$(cmdline_arg -np "$cmdline")
+        assert_eq "live -np" "$live_value" "$INST_PARALLEL_SLOTS"
+        live_value=$(cmdline_arg --reasoning-budget "$cmdline")
+        assert_eq "live --reasoning-budget" "$live_value" "$INST_REASONING_BUDGET"
+        live_value=$(cmdline_arg --cache-ram "$cmdline")
+        assert_eq "live --cache-ram MiB" "$live_value" "${INST_CACHE_RAM:-unset}"
         if grep -qF -- "--reasoning-budget-message $INST_REASONING_BUDGET_MESSAGE" <<<"$cmdline"; then
             ok "live --reasoning-budget-message"
         else
@@ -509,11 +616,11 @@ for name in "${INSTANCE_NAMES[@]}"; do
     if [[ -z "$slots" ]] || ! jq -e 'type == "array"' <<<"$slots" >/dev/null 2>&1; then
         bad "could not read /slots on 127.0.0.1:$INST_PORT"
     else
-        assert_eq "slot count" "$(jq -r 'length' <<<"$slots")" "$INST_PARALLEL_SLOTS"
+        slot_count=$(jq -r 'length' <<<"$slots")
+        assert_eq "slot count" "$slot_count" "$INST_PARALLEL_SLOTS"
         # unique so a single mismatched slot cannot hide behind seven correct ones
-        assert_eq "every slot n_ctx" \
-            "$(jq -r '[.[].n_ctx] | unique | join(",")' <<<"$slots")" \
-            "$INST_CONTEXT_PER_REQUEST"
+        slot_ctxs=$(jq -r '[.[].n_ctx] | unique | join(",")' <<<"$slots")
+        assert_eq "every slot n_ctx" "$slot_ctxs" "$INST_CONTEXT_PER_REQUEST"
     fi
 
     assert_streamed_tool_call "$name" "$INST_PORT" "$key"
@@ -530,8 +637,9 @@ for name in "${INSTANCE_NAMES[@]}"; do
         FAILED=$((FAILED + $(cat "$tmp/1" "$tmp/2" | grep -c FAIL)))
         rm -rf "$tmp"
     fi
-    assert_eq "vision" "$(jq -r '.modalities.vision // false' <<<"$props" 2>/dev/null)" \
-        "$([[ -n "$INST_MMPROJ_FILE" ]] && echo true || echo false)"
+    vision=$(jq -r '.modalities.vision // false' <<<"$props" 2>/dev/null)
+    want_vision=$([[ -n "$INST_MMPROJ_FILE" ]] && echo true || echo false)
+    assert_eq "vision" "$vision" "$want_vision"
     if [[ -n "$INST_MMPROJ_FILE" ]]; then
         tmp=$(mktemp -d)
         for s in $(seq 1 "$INST_PARALLEL_SLOTS"); do
@@ -557,9 +665,8 @@ echo -e "${YELLOW}router${NC}"
 router=$(remote_exec "cat $ROUTER_MAP 2>/dev/null" || echo "")
 for name in "${INSTANCE_NAMES[@]}"; do
     load_instance "$name" || continue
-    assert_eq "$name -> backend" \
-        "$(jq -r --arg n "$name" '.[$n] // "missing"' <<<"$router" 2>/dev/null || echo missing)" \
-        "127.0.0.1:$INST_PORT"
+    backend=$(jq -r --arg n "$name" '.[$n] // "missing"' <<<"$router" 2>/dev/null || echo missing)
+    assert_eq "$name -> backend" "$backend" "127.0.0.1:$INST_PORT"
 done
 
 echo ""

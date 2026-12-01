@@ -43,6 +43,7 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck disable=SC2164
 cd "$SCRIPT_DIR/.."
 # shellcheck source=lib/common.sh
 source "$SCRIPT_DIR/lib/common.sh"
@@ -132,6 +133,7 @@ stream_turn() {
                     *'"content":""'*) ;;   # empty delta, keep waiting
                     *'"content":"'*|*'"tool_calls"'*)
                         got=1; now_ms > "$tf" ;;
+                    *) ;;
                 esac
             fi
             printf '%s\n' "$line"
@@ -161,7 +163,7 @@ parse_turn() {
 # phase: cold  -> every turn gets a unique nonce so no prefix can be reused
 #        warm  -> the fixture's exact prefix, so history accumulates and reuses
 run_session() {
-    local phase="$1" iter="$2" nonce="" i turn body msgs expect
+    local phase="$1" iter="$2" nonce="" i turn body msgs expect user_msg turn_history
     [[ "$phase" == "cold" ]] && nonce="[run $iter-$EPOCHREALTIME] "
 
     # History starts as the system message and grows with RECORDED turns only.
@@ -171,9 +173,11 @@ run_session() {
         turn=$(jq -c ".turns[$i]" "$FIXTURE")
         expect=$(jq -r '.expect' <<<"$turn")
 
-        msgs=$(jq -c --arg u "$(jq -r '.user' <<<"$turn")" \
+        user_msg=$(jq -r '.user' <<<"$turn")
+        msgs=$(jq -c --arg u "$user_msg" \
                     '. + [{role:"user",content:$u}]' <<<"$msgs")
-        msgs=$(jq -c --argjson h "$(jq -c '.history // []' <<<"$turn")" '. + $h' <<<"$msgs")
+        turn_history=$(jq -c '.history // []' <<<"$turn")
+        msgs=$(jq -c --argjson h "$turn_history" '. + $h' <<<"$msgs")
 
         local choice=null
         [[ "$TOOL_CHOICE" == "turn" ]] && choice=$( [[ "$expect" == "tool_call" ]] && echo '"required"' || echo '"none"')
@@ -323,22 +327,19 @@ done
 mkdir -p "$OUT_DIR"
 RESULT="$OUT_DIR/$LABEL.json"
 
-jq -n \
-  --arg label "$LABEL" \
-  --arg instance "$BENCH_INSTANCE" \
-  --arg fixture "$FIXTURE" \
-  --argjson env "$(jq -nc \
+BUILD_INFO=$(remote_exec "curl -sf -H 'Authorization: Bearer $KEY' http://127.0.0.1:$PORT/props" 2>/dev/null | jq -r '.build_info // "unknown"')
+ENV_JSON=$(jq -nc \
         --argjson cpr "$INST_CONTEXT_PER_REQUEST" \
         --argjson slots "$INST_PARALLEL_SLOTS" \
         --argjson total "$INST_TOTAL_CONTEXT" \
         --arg ctk "$INST_CACHE_TYPE_K" --arg ctv "$INST_CACHE_TYPE_V" \
-        --arg build "$(remote_exec "curl -sf -H 'Authorization: Bearer $KEY' http://127.0.0.1:$PORT/props" 2>/dev/null | jq -r '.build_info // "unknown"')" \
+        --arg build "$BUILD_INFO" \
         --argjson extra "$EXTRA" --arg sampler "$SAMPLER" --arg choice "$TOOL_CHOICE" \
         --argjson replay "$REPLAY_REASONING" \
         '{contextPerRequest:$cpr, parallelSlots:$slots, totalContext:$total,
           cacheTypeK:$ctk, cacheTypeV:$ctv, build:$build, extra:$extra,
-          sampler:$sampler, toolChoice:$choice, replayReasoning:($replay==1)}')" \
-  --argjson correctness "$(jq -nc \
+          sampler:$sampler, toolChoice:$choice, replayReasoning:($replay==1)}')
+CORRECTNESS_JSON=$(jq -nc \
         --argjson turns "$n_turns" --argjson http "$n_http_bad" \
         --argjson stream "$n_stream_bad" --argjson missing "$n_toolcall_missing" \
         --argjson args "$n_toolargs_bad" --argjson schema "$n_schema_bad" \
@@ -354,15 +355,29 @@ jq -n \
           toolArgsInvalidJson:$args,
           toolArgsSchemaMismatch:$schema, finishReasonWrong:$finish,
           coldTurnWasCached:$cold, warmTurnNotCached:$warm,
-          budgetExhaustedByReasoning:$reason}')" \
-  --argjson latency "$(jq -nc \
-        --arg tm "$(_stat med "${TTFT_MS[@]}")"   --arg tp "$(_stat p95 "${TTFT_MS[@]}")" \
-        --arg pm "$(_stat med "${PROMPT_MS[@]}")" --arg gm "$(_stat med "${GEN_TPS[@]}")" \
-        --arg hm "$(_stat med "${HIT_RATIO[@]}")" --arg xm "$(_stat med "${PROXY_MS[@]}")" \
+          budgetExhaustedByReasoning:$reason}')
+TTFT_MED=$(_stat med "${TTFT_MS[@]}")
+TTFT_P95=$(_stat p95 "${TTFT_MS[@]}")
+PROMPT_MED=$(_stat med "${PROMPT_MS[@]}")
+GEN_TPS_MED=$(_stat med "${GEN_TPS[@]}")
+HIT_RATIO_MED=$(_stat med "${HIT_RATIO[@]}")
+PROXY_MED=$(_stat med "${PROXY_MS[@]}")
+LATENCY_JSON=$(jq -nc \
+        --arg tm "$TTFT_MED"   --arg tp "$TTFT_P95" \
+        --arg pm "$PROMPT_MED" --arg gm "$GEN_TPS_MED" \
+        --arg hm "$HIT_RATIO_MED" --arg xm "$PROXY_MED" \
         'def num: tonumber? // null;
          {ttftMsMedian:($tm|num), ttftMsP95:($tp|num),
           serverPromptMsMedian:($pm|num), genTokensPerSecMedian:($gm|num),
-          warmCacheHitPctMedian:($hm|num), harnessOverheadMsMedian:($xm|num)}')" \
+          warmCacheHitPctMedian:($hm|num), harnessOverheadMsMedian:($xm|num)}')
+
+jq -n \
+  --arg label "$LABEL" \
+  --arg instance "$BENCH_INSTANCE" \
+  --arg fixture "$FIXTURE" \
+  --argjson env "$ENV_JSON" \
+  --argjson correctness "$CORRECTNESS_JSON" \
+  --argjson latency "$LATENCY_JSON" \
   '{schema:1, label:$label, instance:$instance, fixture:$fixture,
     env:$env, correctness:$correctness, latency:$latency}' > "$RESULT"
 
