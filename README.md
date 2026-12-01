@@ -269,6 +269,26 @@ chat's sandbox can put a user's picture into `edit`.
 COMFYUI_MCP_KEY=<openssl rand -hex 32>
 ```
 
+## Clients
+
+Apps talk to this server, or to an Ollama, through two small packages that plug into Google ADK
+agents. Both speak llama.cpp's OpenAI-compatible API and Ollama's native API, stream, call tools,
+and return the model's reasoning as thought parts.
+
+| Language | Path | Install |
+|---|---|---|
+| Go | `go/llm` | `go get github.com/cloudwalksolutions/llm-server/go@go/v0.1.0` |
+| Python | `python/cloudwalk_llm` | `cloudwalk-llm @ git+https://github.com/cloudwalksolutions/llm-server@python/v0.1.0#subdirectory=python` |
+
+Each package takes its connection settings as arguments and reads no environment, so apps keep
+their own settings. A release is two tags on the same commit, `go/vX.Y.Z` and `python/vX.Y.Z`,
+because Go finds a module in a subdirectory only by a tag carrying that prefix.
+
+`make test-unit` runs both packages offline. `make go-integration` and `make py-integration` run
+them against the server in `.env` and an Ollama: a local one when it answers on
+`OLLAMA_BASE_URL`, otherwise a Docker container that pulls `qwen2.5:3b` (about 2 GB) the first
+time. `USE_OLLAMA=false` skips the Ollama half.
+
 ## Docs
 
 - `config/llama.example.yaml` — full config schema

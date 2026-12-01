@@ -61,6 +61,9 @@ became 2816 tokens.
 - `tests/test-verify-detects-drift.sh` — asserts `make verify` actually goes red on drift
 - `tests/fixtures/agent-session.json` — the recorded session `bench-agent` replays
 - `tests/fixtures/make-long-session.sh` — generates a long-context session at any depth; never committed
+- `go/llm` and `python/cloudwalk_llm` — the ADK client packages apps import; released as
+  `go/vX.Y.Z` + `python/vX.Y.Z` tags on one commit. Keep the two behaviourally identical: a
+  behaviour added to one gets the same test in the other
 - `.env` — `LLM_HOST`, `LLAMA_API_KEY`, `SSH_PASS` or `SSH_KEY`, and the SSH target
   `LLM_SSH_HOST`/`LLM_SSH_USER`/`LLM_SSH_JUMP` (gitignored). This repo is public: no
   address, user or host name belongs in a committed file, commit message or PR
@@ -83,6 +86,7 @@ make verify         # config vs deployed vs running process
 
 ```
 make lint | test-unit | test-context | verify | test-drift | test | test-models
+make go-test | py-test | go-integration | py-integration   # client packages; USE_OLLAMA=false skips Ollama
 make deploy | deploy-dry | benchmark | benchmark-accept | bench-agent
 make kv-study-plan | kv-study
 make status | logs | logs-f | config | ssh          # all accept INSTANCE=<name>

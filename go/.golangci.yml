@@ -1,0 +1,9 @@
+version: "2"
+
+linters:
+  settings:
+    staticcheck:
+      checks:
+        - "all"
+        - "-ST1000"  # Disable package comment requirement
+        - "-ST1001"  # Disable dot import check - standard pattern for gomega/ginkgo test code
