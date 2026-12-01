@@ -21,6 +21,9 @@ from tests.conftest import (
 )
 
 
+FORCED_CALL = '{"name":"get_weather","arguments":{"location":"Chicago"}}'
+
+
 def llamacpp(server, **overrides):
     config = dict(model="test-model", base_url="http://llama", transport=server.transport, retry_wait=0)
     config.update(overrides)
@@ -178,13 +181,50 @@ class TestWithToolCalling:
         }}]
         assert "tool_choice" not in server.captured
 
-    async def test_requires_a_tool_call_when_the_request_says_one_is_needed(self, server):
-        server.json(openai_response("{}"))
+    async def test_a_required_call_constrains_the_reply_to_one_call_of_a_declared_tool(self, server):
+        server.json(openai_response(FORCED_CALL))
 
         await collect(llamacpp(server), required_weather_request("What is the weather?"), stream=False)
 
-        assert server.captured["tool_choice"] == "required"
+        assert "tool_choice" not in server.captured
+        assert server.captured["tools"]
         assert server.captured["reasoning_budget_tokens"] == 0
+        assert server.captured["response_format"] == {"type": "json_schema", "json_schema": {
+            "name": "tool_call",
+            "schema": {"anyOf": [{
+                "type": "object",
+                "properties": {
+                    "name": {"const": "get_weather"},
+                    "arguments": {"type": "object", "properties": {"location": {"type": "string"}}, "required": ["location"]},
+                },
+                "required": ["name", "arguments"],
+            }]},
+        }}
+
+    async def test_a_required_call_comes_back_as_a_function_call_part(self, server):
+        server.json(openai_response(FORCED_CALL))
+
+        [response] = await collect(llamacpp(server), required_weather_request("What is the weather?"), stream=False)
+
+        [part] = response.content.parts
+        assert part.function_call.id.startswith("call_")
+        assert part.function_call.name == "get_weather"
+        assert part.function_call.args == {"location": "Chicago"}
+
+    async def test_a_required_call_streams_no_json_as_answer_text(self, server):
+        server.stream(openai_stream(FORCED_CALL[:20], FORCED_CALL[20:]))
+
+        responses = await collect(llamacpp(server), required_weather_request("What is the weather?"), stream=True)
+
+        [final] = responses
+        assert final.partial is False
+        assert final.content.parts[0].function_call.args == {"location": "Chicago"}
+
+    async def test_a_reply_that_is_not_a_declared_tool_call_is_an_error(self, server):
+        server.json(openai_response("Hello! How can I help?"))
+
+        with pytest.raises(LlmServerError, match="required tool call"):
+            await collect(llamacpp(server), required_weather_request("What is the weather?"), stream=False)
 
     async def test_parses_tool_calls_into_function_call_parts(self, server):
         server.json(openai_tool_call_response("get_weather", '{"location":"Chicago"}'))

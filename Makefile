@@ -150,7 +150,7 @@ LIVE_ENV = set -a; . ./.env; set +a; \
 
 .PHONY: go-integration
 go-integration:
-	@$(LIVE_ENV); cd go && go test -count=1 -timeout 30m ./... -ginkgo.focus-file=_integration_test.go -ginkgo.v
+	@$(LIVE_ENV); cd go && go test -v -count=1 -timeout 30m ./... -ginkgo.focus-file=_integration_test.go
 
 .PHONY: py-integration
 py-integration:

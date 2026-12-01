@@ -223,18 +223,82 @@ var _ = Describe("LlamaCpp", func() {
 			Expect(fn["name"]).To(Equal("get_weather"))
 		})
 
-		It("requires a tool call when the request says one is needed", func() {
-			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				capture(w, r)
-				writeOpenAIResponse(w, "{}")
-			}))
-			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model"})
+		Context("when the request requires a tool call", func() {
+			It("constrains the reply to one call of a declared tool, since required alone lets the model talk first", func() {
+				server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					capture(w, r)
+					writeOpenAIResponse(w, `{"name":"get_weather","arguments":{"location":"Chicago"}}`)
+				}))
+				model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model"})
 
-			_, err := collectText(model, requiredWeatherRequest("What is the weather?"), false)
+				_, err := collectText(model, requiredWeatherRequest("What is the weather?"), false)
 
-			Expect(err).NotTo(HaveOccurred())
-			Expect(captured).To(HaveKeyWithValue("tool_choice", "required"))
-			Expect(captured).To(HaveKeyWithValue("reasoning_budget_tokens", BeEquivalentTo(0)))
+				Expect(err).NotTo(HaveOccurred())
+				Expect(captured).NotTo(HaveKey("tool_choice"))
+				Expect(captured).To(HaveKey("tools"))
+				Expect(captured).To(HaveKeyWithValue("reasoning_budget_tokens", BeEquivalentTo(0)))
+				Expect(captured["response_format"]).To(Equal(map[string]any{
+					"type": "json_schema",
+					"json_schema": map[string]any{
+						"name": "tool_call",
+						"schema": map[string]any{"anyOf": []any{map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"name": map[string]any{"const": "get_weather"},
+								"arguments": map[string]any{
+									"type":       "object",
+									"properties": map[string]any{"location": map[string]any{"type": "string"}},
+									"required":   []any{"location"},
+								},
+							},
+							"required": []any{"name", "arguments"},
+						}}},
+					},
+				}))
+			})
+
+			It("returns the constrained reply as a FunctionCall part", func() {
+				server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					writeOpenAIResponse(w, `{"name":"get_weather","arguments":{"location":"Chicago"}}`)
+				}))
+				model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model"})
+
+				responses, err := collectResponses(model, requiredWeatherRequest("What is the weather?"), false)
+
+				Expect(err).NotTo(HaveOccurred())
+				Expect(responses).To(HaveLen(1))
+				Expect(responses[0].Content.Parts).To(HaveLen(1))
+				call := responses[0].Content.Parts[0].FunctionCall
+				Expect(call).NotTo(BeNil())
+				Expect(call.ID).To(HavePrefix("call_"))
+				Expect(call.Name).To(Equal("get_weather"))
+				Expect(call.Args).To(Equal(map[string]any{"location": "Chicago"}))
+			})
+
+			It("streams no JSON as answer text, ending with the FunctionCall part", func() {
+				server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					writeOpenAIStreamResponse(w, `{\"name\":\"get_weather\",`, `\"arguments\":{\"location\":\"Chicago\"}}`)
+				}))
+				model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model"})
+
+				responses, err := collectResponses(model, requiredWeatherRequest("What is the weather?"), true)
+
+				Expect(err).NotTo(HaveOccurred())
+				Expect(responses).To(HaveLen(1))
+				Expect(responses[0].Partial).To(BeFalse())
+				Expect(responses[0].Content.Parts[0].FunctionCall.Args).To(Equal(map[string]any{"location": "Chicago"}))
+			})
+
+			It("surfaces a reply that is not a call of a declared tool as an error", func() {
+				server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					writeOpenAIResponse(w, "Hello! How can I help?")
+				}))
+				model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model"})
+
+				_, err := collectResponses(model, requiredWeatherRequest("What is the weather?"), false)
+
+				Expect(err).To(MatchError(ContainSubstring("required tool call")))
+			})
 		})
 
 		It("parses tool_calls from the LLM into FunctionCall parts", func() {

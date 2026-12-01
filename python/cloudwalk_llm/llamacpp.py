@@ -1,4 +1,5 @@
 import json
+import secrets
 from typing import Any, AsyncGenerator
 
 import httpx
@@ -53,23 +54,14 @@ class LlamaCpp(HttpLlm):
                 body[key] = getattr(self, key)
         if llm_request.config.tools:
             body["tools"] = convert_tools(llm_request.config.tools)
-            if self._requires_tool_call(llm_request):
-                body["tool_choice"] = "required"
+            if requires_tool_call(llm_request):
+                body["response_format"] = tool_call_format(body["tools"])
                 body["reasoning_budget_tokens"] = 0
         if thinking_on(self.thinking):
             body["reasoning_effort"] = self.thinking.value
         else:
             body.update(thinking_off_request(self.model))
         return body
-
-    @staticmethod
-    def _requires_tool_call(llm_request: LlmRequest) -> bool:
-        tool_config = llm_request.config.tool_config
-        return bool(
-            tool_config
-            and tool_config.function_calling_config
-            and tool_config.function_calling_config.mode == types.FunctionCallingConfigMode.ANY
-        )
 
     def headers(self) -> dict[str, str]:
         headers = super().headers()
@@ -80,36 +72,33 @@ class LlamaCpp(HttpLlm):
     async def generate_content_async(
         self, llm_request: LlmRequest, stream: bool = False
     ) -> AsyncGenerator[LlmResponse, None]:
+        forced = requires_tool_call(llm_request)
         async with self.post("/v1/chat/completions", self.request_body(llm_request, stream), "llama.cpp") as response:
             if stream:
-                async for item in self._stream(response):
+                async for item in self._stream(response, forced):
                     yield item
             else:
-                yield self._complete(await response.aread())
+                yield self._complete(await response.aread(), forced)
 
-    def _complete(self, raw: bytes) -> LlmResponse:
+    def _complete(self, raw: bytes, forced: bool) -> LlmResponse:
         payload = json.loads(raw)
         choices = payload.get("choices") or []
         if not choices:
             raise LlmServerError("llama.cpp returned no choices")
         message = choices[0].get("message") or {}
         usage = payload.get("usage") or {}
-        parts = thought_parts(message.get("reasoning_content") or "")
-        tool_calls = message.get("tool_calls") or []
-        if tool_calls:
-            parts += [tool_call_part(call.get("id"), call["function"]["name"], call["function"].get("arguments") or "")
-                      for call in tool_calls]
-        else:
-            parts.append(types.Part(text=(message.get("content") or "").translate(PLAIN_SPACES)))
+        tool_calls = [tool_call_part(call.get("id"), call["function"]["name"], call["function"].get("arguments") or "")
+                      for call in message.get("tool_calls") or []]
+        answer = answer_parts((message.get("content") or "").translate(PLAIN_SPACES), tool_calls, forced)
         return LlmResponse(
-            content=types.Content(role="model", parts=parts),
+            content=types.Content(role="model", parts=thought_parts(message.get("reasoning_content") or "") + answer),
             usage_metadata=usage_metadata(usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0)),
             finish_reason=FINISH_REASONS.get(choices[0].get("finish_reason")),
             partial=False,
             turn_complete=True,
         )
 
-    async def _stream(self, response: httpx.Response) -> AsyncGenerator[LlmResponse, None]:
+    async def _stream(self, response: httpx.Response, forced: bool) -> AsyncGenerator[LlmResponse, None]:
         accumulated = ""
         reasoning = ""
         usage = None
@@ -135,14 +124,52 @@ class LlamaCpp(HttpLlm):
             if delta.get("content"):
                 content = delta["content"].translate(PLAIN_SPACES)
                 accumulated += content
-                yield partial_response([types.Part(text=content)])
-        answer = tool_calls.parts() or [types.Part(text=accumulated)]
+                if not forced:
+                    yield partial_response([types.Part(text=content)])
+        answer = answer_parts(accumulated, tool_calls.parts(), forced)
         yield LlmResponse(
             content=types.Content(role="model", parts=thought_parts(reasoning) + answer),
             usage_metadata=usage,
             partial=False,
             turn_complete=True,
         )
+
+
+def requires_tool_call(llm_request: LlmRequest) -> bool:
+    tool_config = llm_request.config.tool_config
+    return bool(
+        llm_request.config.tools
+        and tool_config
+        and tool_config.function_calling_config
+        and tool_config.function_calling_config.mode == types.FunctionCallingConfigMode.ANY
+    )
+
+
+def tool_call_format(tools: list[dict[str, Any]]) -> dict[str, Any]:
+    calls = [{
+        "type": "object",
+        "properties": {"name": {"const": tool["function"]["name"]}, "arguments": tool["function"]["parameters"]},
+        "required": ["name", "arguments"],
+    } for tool in tools]
+    return {"type": "json_schema", "json_schema": {"name": "tool_call", "schema": {"anyOf": calls}}}
+
+
+def answer_parts(content: str, tool_calls: list[types.Part], forced: bool) -> list[types.Part]:
+    if tool_calls:
+        return tool_calls
+    if forced:
+        return [forced_call_part(content)]
+    return [types.Part(text=content)]
+
+
+def forced_call_part(content: str) -> types.Part:
+    try:
+        call = json.loads(content)
+        name = call["name"]
+    except (json.JSONDecodeError, KeyError, TypeError):
+        raise LlmServerError(f"llama.cpp answered a required tool call with {content[:200]!r}") from None
+    return types.Part(function_call=types.FunctionCall(
+        id=f"call_{secrets.token_hex(6)}", name=name, args=call.get("arguments") or {}))
 
 
 def partial_response(parts: list[types.Part]) -> LlmResponse:
