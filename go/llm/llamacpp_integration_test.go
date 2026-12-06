@@ -58,6 +58,14 @@ var _ = Describe("LlamaCpp against the live server", func() {
 		Expect(text).NotTo(BeEmpty())
 	})
 
+	It("transcribes the recording in the fixtures through the router", func() {
+		transcript, err := live("").Transcribe(context.Background(), llm.TranscribeRequest{Path: "../../tests/fixtures/audio/jfk.wav", Format: "verbose_json"})
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(strings.ToLower(transcript.Text)).To(ContainSubstring("ask not what your country can do for you"))
+		Expect(transcript.Body).To(ContainSubstring(`"segments"`))
+	})
+
 	It("returns parseable JSON when thinking is disabled", func() {
 		text, err := generate(live(llm.ThinkingOff), `Reply with ONLY this JSON, no other text: {"ok": true}`, false)
 

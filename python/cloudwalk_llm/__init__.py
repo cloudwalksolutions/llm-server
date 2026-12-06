@@ -1,4 +1,4 @@
-from cloudwalk_llm.api import Image, Response, Stream, ToolCall, Usage
+from cloudwalk_llm.api import Image, Response, Stream, ToolCall, Transcript, Usage
 from cloudwalk_llm.errors import AuthenticationError, LlmServerError, NotFoundError
 from cloudwalk_llm.llamacpp import LlamaCpp
 from cloudwalk_llm.mock import MockLlm
@@ -9,5 +9,5 @@ from cloudwalk_llm.thinking import ThinkingLevel
 
 __all__ = [
     "AuthenticationError", "Image", "LlamaCpp", "LlmServerError", "MockLlm", "NotFoundError", "Ollama", "Response",
-    "Stream", "ThinkingLevel", "ToolCall", "Usage", "default_config", "extract_text",
+    "Stream", "ThinkingLevel", "ToolCall", "Transcript", "Usage", "default_config", "extract_text",
 ]

@@ -38,6 +38,15 @@ class Usage:
     total_tokens: int = 0
 
 
+TRANSCRIPT_FORMATS = ("text", "json", "srt", "vtt", "verbose_json")
+
+
+@dataclass(frozen=True)
+class Transcript:
+    text: str
+    body: str
+
+
 @dataclass(frozen=True)
 class Response:
     text: str = ""
