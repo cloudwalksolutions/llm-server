@@ -17,14 +17,14 @@ func transcribeCmd() *cobra.Command {
 		Args:    cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			format, _ := c.Flags().GetString("format")
-			client, host, err := clientFor(c)
+			client, cfg, err := clientFor(c)
 			if err != nil {
 				return err
 			}
 			fmt.Fprintf(c.ErrOrStderr(), "Transcribing %s…\n", filepath.Base(args[0]))
 			transcript, err := client.Transcribe(c.Context(), llm.TranscribeRequest{Path: args[0], Format: format})
 			if err != nil {
-				return classified(err, host)
+				return classified(err, cfg.BaseURL)
 			}
 			fmt.Fprint(c.OutOrStdout(), transcript.Body)
 			return nil

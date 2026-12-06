@@ -8,37 +8,48 @@ import (
 	"strconv"
 
 	"github.com/spf13/cobra"
+
+	"github.com/cloudwalksolutions/llm-server/go/llm"
 )
 
 func healthCmd() *cobra.Command {
 	health := &cobra.Command{
 		Use:     "health",
-		Short:   "Check that the router answers, the key is accepted, and models are routed",
+		Short:   "Show which server and key are in use, and check that the router answers, the key is accepted, and models are routed",
 		Example: "  cllm health",
 		Args:    cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
-			client, host, err := clientFor(c)
+			client, cfg, err := clientFor(c)
 			if err != nil {
 				return err
 			}
-			if err := routerAnswers(c.Context(), host); err != nil {
-				return classified(err, host)
+			if err := routerAnswers(c.Context(), cfg.BaseURL); err != nil {
+				return classified(err, cfg.BaseURL)
 			}
 			models, err := client.Models(c.Context())
 			if err != nil {
-				return classified(err, host)
+				return classified(err, cfg.BaseURL)
 			}
+			comfy, _ := llm.DefaultComfyConfig()
 			if asJSON, _ := c.Flags().GetBool("json"); asJSON {
-				return json.NewEncoder(c.OutOrStdout()).Encode(map[string]any{"router": "ok", "key": "ok", "models": len(models)})
+				report := map[string]any{"server": cfg.BaseURL, "key": truncated(cfg.APIKey), "router": "ok", "models": len(models)}
+				if comfy.Endpoint != "" {
+					report["comfyui"] = map[string]any{"server": comfy.Endpoint, "key": truncated(comfy.APIKey)}
+				}
+				return json.NewEncoder(c.OutOrStdout()).Encode(report)
 			}
 			t := newTable(c.OutOrStdout())
+			t.row("server", cfg.BaseURL)
+			t.row("key", truncated(cfg.APIKey)+" (accepted)")
 			t.row("router", "ok")
-			t.row("key", "ok")
 			t.row("models", strconv.Itoa(len(models)))
+			if comfy.Endpoint != "" {
+				t.row("comfyui", comfy.Endpoint+" (key "+truncated(comfy.APIKey)+")")
+			}
 			return t.print()
 		},
 	}
-	health.Flags().Bool("json", false, "print the checks as one JSON object")
+	health.Flags().Bool("json", false, "print the connection and the checks as one JSON object")
 	return health
 }
 
