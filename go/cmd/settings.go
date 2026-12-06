@@ -2,14 +2,13 @@ package cmd
 
 import (
 	"errors"
-	"net/http"
 	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/cloudwalksolutions/llm-server/go/internal/config"
-	"github.com/cloudwalksolutions/llm-server/go/internal/openai"
+	"github.com/cloudwalksolutions/llm-server/go/llm"
 )
 
 type setting struct {
@@ -46,16 +45,25 @@ func settingsFor(c *cobra.Command) (settings, error) {
 	}, nil
 }
 
-func clientFor(c *cobra.Command) (*openai.Client, error) {
+func modelFor(c *cobra.Command, model, thinking string) (*llm.LlamaCpp, string, error) {
 	s, err := settingsFor(c)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	base, err := s.baseURL()
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return &openai.Client{BaseURL: base, Key: s.key.value, HTTP: http.DefaultClient}, nil
+	retries, _ := c.Flags().GetInt("retries")
+	timeout, _ := c.Flags().GetDuration("timeout")
+	return llm.NewLlamaCpp(llm.LlamaCppConfig{
+		BaseURL:    base,
+		Model:      model,
+		APIKey:     s.key.value,
+		Thinking:   llm.ThinkingLevel(thinking),
+		Timeout:    timeout,
+		MaxRetries: &retries,
+	}), base, nil
 }
 
 func (s settings) baseURL() (string, error) {

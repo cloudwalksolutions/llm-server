@@ -60,7 +60,7 @@ var _ = Describe("cllm -a <image>", func() {
 			http.Error(w, `{"error":{"message":"image input is not supported - hint: if this is a model with multimodal capability, make sure to use a projector (mmproj)","type":"server_error"}}`, http.StatusInternalServerError)
 		}})
 		path, _ := pictureFile("sign.png")
-		_, _, err := run("-a", path, "what does the sign say")
+		_, _, err := run("--retries", "0", "-a", path, "what does the sign say")
 		Expect(err).To(MatchError(ContainSubstring("image input is not supported")))
 		Expect(cmd.ExitCode(err)).To(Equal(5))
 	})

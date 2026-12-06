@@ -18,6 +18,8 @@ type fakeRouter struct {
 	broken    bool
 	truncated bool
 	garbage   bool
+	unhealthy bool
+	flaky     int
 
 	chat func(w http.ResponseWriter, body map[string]any)
 
@@ -105,6 +107,7 @@ func thinking(w http.ResponseWriter, _ map[string]any) {
 
 func helloWorld(w http.ResponseWriter, body map[string]any) {
 	if body["stream"] != true {
+		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"model":   "a",
 			"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": "Hello world"}, "finish_reason": "stop"}},
@@ -130,6 +133,10 @@ func (f *fakeRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.asked = append(f.asked, r)
 	f.mu.Unlock()
 	if r.URL.Path == "/health" {
+		if f.unhealthy {
+			http.Error(w, "no upstream", http.StatusServiceUnavailable)
+			return
+		}
 		fmt.Fprint(w, "OK\n")
 		return
 	}
@@ -156,13 +163,21 @@ func (f *fakeRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for _, id := range f.models {
 			data = append(data, map[string]string{"id": id, "object": "model", "owned_by": "llama-server"})
 		}
+		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
 	case "/v1/chat/completions":
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		f.mu.Lock()
 		f.chats = append(f.chats, body)
+		stillFlaky := f.flaky > 0
+		f.flaky--
 		f.mu.Unlock()
+		if stillFlaky {
+			w.Header().Set("Retry-After", "0")
+			http.Error(w, "loading", http.StatusServiceUnavailable)
+			return
+		}
 		if model, ok := body["model"]; ok && !slices.Contains(f.models, model.(string)) {
 			w.WriteHeader(http.StatusNotFound)
 			fmt.Fprintf(w, `{"error":{"message":"model not found: %s; GET /v1/models with your key lists them","type":"invalid_request_error","param":"model"}}`+"\n", model)

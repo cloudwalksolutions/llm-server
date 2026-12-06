@@ -39,14 +39,14 @@ var _ = Describe("cllm models", func() {
 	It("exits 5 when the server cannot be reached", func() {
 		GinkgoT().Setenv("LLM_HOST", "http://127.0.0.1:1")
 		var out, errs bytes.Buffer
-		err := cmd.Run([]string{"models"}, nil, &out, &errs, "dev")
+		err := cmd.Run([]string{"models", "--retries", "0"}, nil, &out, &errs, "dev")
 		Expect(err).To(HaveOccurred())
 		Expect(cmd.ExitCode(err)).To(Equal(5))
 	})
 
 	It("exits 5 and quotes the server when it fails", func() {
 		serving(&fakeRouter{key: "secret", broken: true})
-		_, _, err := run("models")
+		_, _, err := run("models", "--retries", "0")
 		Expect(err).To(MatchError(ContainSubstring("500")))
 		Expect(err).To(MatchError(ContainSubstring("the router is on fire")))
 		Expect(cmd.ExitCode(err)).To(Equal(5))
@@ -62,7 +62,7 @@ var _ = Describe("cllm models", func() {
 	It("exits 5 when the model list is not JSON", func() {
 		serving(&fakeRouter{key: "secret", garbage: true})
 		_, _, err := run("models")
-		Expect(err).To(MatchError(ContainSubstring("reading the model list")))
+		Expect(err).To(MatchError(ContainSubstring("llama.cpp request failed")))
 		Expect(cmd.ExitCode(err)).To(Equal(5))
 	})
 

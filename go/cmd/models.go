@@ -14,13 +14,13 @@ func modelsCmd() *cobra.Command {
 		Example: "  cllm models",
 		Args:    cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
-			client, err := clientFor(c)
+			client, base, err := modelFor(c, "", "")
 			if err != nil {
 				return err
 			}
 			models, err := client.Models(c.Context())
 			if err != nil {
-				return classified(err, client.BaseURL)
+				return classified(err, base)
 			}
 			if asJSON, _ := c.Flags().GetBool("json"); asJSON {
 				return json.NewEncoder(c.OutOrStdout()).Encode(models)

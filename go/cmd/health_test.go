@@ -39,6 +39,19 @@ var _ = Describe("cllm health", func() {
 		Expect(cmd.ExitCode(err)).To(Equal(2))
 	})
 
+	It("exits 5 and says so when the router answers /health with an error", func() {
+		serving(&fakeRouter{key: "secret", unhealthy: true})
+		_, _, err := run("health")
+		Expect(err).To(MatchError("the router answered 503 to /health"))
+		Expect(cmd.ExitCode(err)).To(Equal(5))
+	})
+
+	It("exits 5 when the host is not a URL", func() {
+		_, _, err := run("health", "--host", "ht tp://x")
+		Expect(err).To(HaveOccurred())
+		Expect(cmd.ExitCode(err)).To(Equal(5))
+	})
+
 	It("exits 5 when the router is down", func() {
 		GinkgoT().Setenv("LLM_HOST", "http://127.0.0.1:1")
 		_, _, err := run("health")

@@ -53,7 +53,7 @@ var _ = Describe("cllm <prompt>", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(out).To(Equal("Hello world\n"))
 		Expect(errs).To(BeEmpty())
-		Expect(router.chats[0]).To(HaveKeyWithValue("stream", false))
+		Expect(router.chats[0]).NotTo(HaveKeyWithValue("stream", true))
 		Expect(router.chats[0]).NotTo(HaveKey("stream_options"))
 	})
 
@@ -61,7 +61,7 @@ var _ = Describe("cllm <prompt>", func() {
 		serving(&fakeRouter{key: "secret", models: []string{"a"}, chat: thinking})
 		GinkgoT().Setenv("CLLM_FORCE_TTY", "1")
 		GinkgoT().Setenv("CLICOLOR_FORCE", "1")
-		out, errs, err := run("hello")
+		out, errs, err := run("-r", "low", "hello")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(out).To(Equal("42\n"))
 		Expect(errs).To(Equal("\x1b[90mLet me \x1b[0m\x1b[90mthink.\x1b[0m\n"))
@@ -69,10 +69,31 @@ var _ = Describe("cllm <prompt>", func() {
 
 	It("drops the reasoning when stderr is not a terminal", func() {
 		serving(&fakeRouter{key: "secret", models: []string{"a"}, chat: thinking})
-		out, errs, err := run("hello")
+		out, errs, err := run("-r", "low", "hello")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(out).To(Equal("42\n"))
 		Expect(errs).To(BeEmpty())
+	})
+
+	It("turns thinking off when -r is left out, as the client package does for every app", func() {
+		router := serving(&fakeRouter{key: "secret", models: []string{"a"}})
+		_, _, err := run("hello")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(router.chats[0]).To(HaveKeyWithValue("chat_template_kwargs", map[string]any{"enable_thinking": false}))
+	})
+
+	It("retries a server that is still loading as many times as asked, then gives up", func() {
+		router := serving(&fakeRouter{key: "secret", models: []string{"a"}, flaky: 1})
+		out, _, err := run("--retries", "1", "hello")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out).To(Equal("Hello world\n"))
+		Expect(router.chats).To(HaveLen(2))
+
+		router.flaky = 1
+		_, _, err = run("--retries", "0", "hello")
+		Expect(err).To(MatchError(ContainSubstring("503")))
+		Expect(cmd.ExitCode(err)).To(Equal(5))
+		Expect(router.chats).To(HaveLen(3))
 	})
 
 	It("prints one JSON object with --json: the answer, the reasoning, usage and the server's timings", func() {
@@ -128,7 +149,7 @@ var _ = Describe("cllm <prompt>", func() {
 	It("exits 5 when the answer stops before its declared length", func() {
 		serving(&fakeRouter{key: "secret", models: []string{"a"}, chat: cutShort})
 		out, _, err := run("hello")
-		Expect(err).To(MatchError(ContainSubstring("the stream was cut")))
+		Expect(err).To(MatchError(ContainSubstring("stream")))
 		Expect(cmd.ExitCode(err)).To(Equal(5))
 		Expect(out).To(Equal("Hello"))
 	})
@@ -136,14 +157,14 @@ var _ = Describe("cllm <prompt>", func() {
 	It("exits 5 when the server closes the stream without finishing the answer", func() {
 		serving(&fakeRouter{key: "secret", models: []string{"a"}, chat: endsEarly})
 		out, _, err := run("hello")
-		Expect(err).To(MatchError("the stream ended before the answer was complete"))
+		Expect(err).To(MatchError("llama.cpp stream ended before the answer was complete"))
 		Expect(cmd.ExitCode(err)).To(Equal(5))
 		Expect(out).To(Equal("Hello"))
 	})
 
 	It("exits 5 when the server's error is itself cut short", func() {
 		serving(&fakeRouter{key: "secret", models: []string{"a"}, chat: failingShort})
-		_, _, err := run("hello")
+		_, _, err := run("--retries", "0", "hello")
 		Expect(err).To(HaveOccurred())
 		Expect(cmd.ExitCode(err)).To(Equal(5))
 	})
@@ -151,21 +172,21 @@ var _ = Describe("cllm <prompt>", func() {
 	It("exits 5 when an unstreamed answer is not JSON", func() {
 		serving(&fakeRouter{key: "secret", models: []string{"a"}, chat: notJSON})
 		_, _, err := run("--no-stream", "hello")
-		Expect(err).To(MatchError(ContainSubstring("reading the answer")))
+		Expect(err).To(MatchError(ContainSubstring("llama.cpp request failed")))
 		Expect(cmd.ExitCode(err)).To(Equal(5))
 	})
 
-	It("skips a streamed line it cannot parse and keeps the answer", func() {
+	It("exits 5 when a streamed line cannot be parsed, keeping what arrived on stdout", func() {
 		serving(&fakeRouter{key: "secret", models: []string{"a"}, chat: withJunk})
-		out, _, err := run("hello")
-		Expect(err).NotTo(HaveOccurred())
-		Expect(out).To(Equal("42\n"))
+		_, _, err := run("hello")
+		Expect(err).To(MatchError(ContainSubstring("llama.cpp stream failed")))
+		Expect(cmd.ExitCode(err)).To(Equal(5))
 	})
 
 	It("exits 5 when the server refuses the model and cannot list them either", func() {
 		serving(&fakeRouter{key: "secret", models: []string{"a"}, garbage: true})
 		_, _, err := run("-m", "x", "hello")
-		Expect(err).To(MatchError(ContainSubstring("reading the model list")))
+		Expect(err).To(MatchError(ContainSubstring("llama.cpp request failed")))
 		Expect(cmd.ExitCode(err)).To(Equal(5))
 	})
 
@@ -193,7 +214,7 @@ var _ = Describe("cllm <prompt>", func() {
 		serving(&fakeRouter{key: "secret", models: []string{"a"}, chat: thinking})
 		GinkgoT().Setenv("CLLM_FORCE_TTY", "1")
 		GinkgoT().Setenv("NO_COLOR", "1")
-		out, errs, err := run("hello")
+		out, errs, err := run("-r", "low", "hello")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(out).To(Equal("42\n"))
 		Expect(errs).To(Equal("Let me think.\n"))
@@ -201,7 +222,7 @@ var _ = Describe("cllm <prompt>", func() {
 
 	It("exits 5 and quotes the server when it fails", func() {
 		serving(&fakeRouter{key: "secret", models: []string{"a"}, broken: true})
-		_, _, err := run("hello")
+		_, _, err := run("--retries", "0", "hello")
 		Expect(err).To(MatchError(ContainSubstring("the router is on fire")))
 		Expect(cmd.ExitCode(err)).To(Equal(5))
 	})

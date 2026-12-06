@@ -42,6 +42,7 @@ var _ = Describe("cllm --tools", func() {
 
 	It("reads the calls from an unstreamed answer too", func() {
 		serving(&fakeRouter{key: "secret", models: []string{"a"}, chat: func(w http.ResponseWriter, _ map[string]any) {
+			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{
 				"role":       "assistant",
 				"tool_calls": []any{map[string]any{"id": "call_9", "type": "function", "function": map[string]any{"name": "get_weather", "arguments": `{"location":"Paris"}`}}},
@@ -63,8 +64,15 @@ var _ = Describe("cllm --tools", func() {
 	It("exits 5 when the model's arguments are not JSON", func() {
 		serving(&fakeRouter{key: "secret", models: []string{"a"}, chat: callingBadly})
 		_, _, err := run("--tools", toolsFile(weatherTools), "weather")
-		Expect(err).To(MatchError(ContainSubstring("arguments of the get_weather call are not JSON")))
+		Expect(err).To(MatchError(ContainSubstring("called get_weather with arguments that are not JSON")))
 		Expect(cmd.ExitCode(err)).To(Equal(5))
+	})
+
+	It("exits 2 when the tools file is not a JSON array of tools", func() {
+		serving(&fakeRouter{key: "secret", models: []string{"a"}})
+		_, _, err := run("--tools", toolsFile("not tools"), "weather")
+		Expect(err).To(MatchError(ContainSubstring("not a JSON array of OpenAI tools")))
+		Expect(cmd.ExitCode(err)).To(Equal(2))
 	})
 
 	It("exits 2 when the tools file cannot be read", func() {

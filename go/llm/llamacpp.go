@@ -152,7 +152,7 @@ func (l *LlamaCpp) complete(ctx context.Context, params openai.ChatCompletionNew
 	}
 
 	yield(&adkmodel.LLMResponse{
-		Content:       &genai.Content{Role: "model", Parts: append(thoughtParts(extraString(choice.Message.JSON.ExtraFields, "reasoning_content")), answer...)},
+		Content:        &genai.Content{Role: "model", Parts: append(thoughtParts(extraString(choice.Message.JSON.ExtraFields, "reasoning_content")), answer...)},
 		UsageMetadata:  usageMetadata(int(completion.Usage.PromptTokens), int(completion.Usage.CompletionTokens)),
 		CustomMetadata: timingsOf(completion.JSON.ExtraFields),
 		FinishReason:   genai.FinishReason(choice.FinishReason),
