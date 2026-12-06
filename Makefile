@@ -185,6 +185,10 @@ test-context:
 verify:
 	@./scripts/verify-deploy.sh
 
+.PHONY: verify-long-prompt
+verify-long-prompt:
+	@./scripts/verify-long-prompt.sh
+
 .PHONY: comfyui-models
 comfyui-models:
 	@./scripts/comfyui-models.sh
