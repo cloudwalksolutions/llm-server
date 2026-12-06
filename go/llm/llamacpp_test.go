@@ -314,6 +314,17 @@ var _ = Describe("LlamaCpp", func() {
 			Expect(responses[0].CustomMetadata).To(BeNil())
 		})
 
+		It("surfaces a stream that closes before the model finishes as an error, not a short answer", func() {
+			server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"},\"finish_reason\":null}]}\n\n")
+			})
+
+			_, err := generate(model, "Hello", true)
+
+			Expect(err).To(MatchError("llama.cpp stream ended before the answer was complete"))
+		})
+
 		It("surfaces a data line that is not a chunk as an error, not a shorter answer", func() {
 			server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				_, _ = fmt.Fprint(w, "data: not a chunk\n\n")

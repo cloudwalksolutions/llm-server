@@ -139,6 +139,7 @@ class LlamaCpp(BaseLlm):
         reasoning = ""
         usage = None
         metadata = None
+        finished = False
         tool_calls = ToolCallAccumulator()
         async for chunk in chunks:
             if chunk.usage:
@@ -146,6 +147,7 @@ class LlamaCpp(BaseLlm):
             metadata = timings_of(chunk) or metadata
             if not chunk.choices:
                 continue
+            finished = finished or bool(chunk.choices[0].finish_reason)
             delta = chunk.choices[0].delta
             tool_calls.add([call.model_dump() for call in delta.tool_calls or []])
             if thought := extra(delta, "reasoning_content"):
@@ -157,6 +159,8 @@ class LlamaCpp(BaseLlm):
                 accumulated += content
                 if not forced:
                     yield partial_response([types.Part(text=content)])
+        if not finished:
+            raise LlmServerError("llama.cpp stream ended before the answer was complete")
         answer = answer_parts(accumulated, tool_calls.parts(), forced)
         yield LlmResponse(
             content=types.Content(role="model", parts=thought_parts(reasoning) + answer),

@@ -209,6 +209,12 @@ class TestWithStreamingEnabled:
         assert responses[-1].custom_metadata == {"timings": {"prompt_n": 5, "predicted_n": 3, "predicted_per_second": 40.5}}
         assert responses[0].custom_metadata is None
 
+    async def test_a_stream_that_closes_before_the_model_finishes_is_an_error_not_a_short_answer(self, server):
+        server.stream('data: {"choices":[{"delta":{"content":"Hel"},"finish_reason":null}]}\n\n')
+
+        with pytest.raises(LlmServerError, match="llama.cpp stream ended before the answer was complete"):
+            await generate(llamacpp(server), "Hello", stream=True)
+
     async def test_a_data_line_that_is_not_a_chunk_is_an_error_not_a_shorter_answer(self, server):
         server.stream("data: not a chunk\n\n" + openai_stream("Hello", " world"))
 

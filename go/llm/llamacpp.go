@@ -209,14 +209,15 @@ func (l *LlamaCpp) streamed(ctx context.Context, params openai.ChatCompletionNew
 		yield(nil, failed("stream", err))
 		return
 	}
+	if len(accumulator.Choices) == 0 || accumulator.Choices[0].FinishReason == "" {
+		yield(nil, errors.New("llama.cpp stream ended before the answer was complete"))
+		return
+	}
 
-	var toolCalls []*genai.Part
-	if len(accumulator.Choices) > 0 {
-		var err error
-		if toolCalls, err = callParts(accumulator.Choices[0].Message.ToolCalls); err != nil {
-			yield(nil, err)
-			return
-		}
+	toolCalls, err := callParts(accumulator.Choices[0].Message.ToolCalls)
+	if err != nil {
+		yield(nil, err)
+		return
 	}
 	answer, err := answerParts(accumulated, toolCalls, forced)
 	if err != nil {
