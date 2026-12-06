@@ -4,9 +4,9 @@ import (
 	"context"
 	"os"
 
+	"github.com/cloudwalksolutions/llm-server/go/llm"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"github.com/cloudwalksolutions/llm-server/go/llm"
 	tcollama "github.com/testcontainers/testcontainers-go/modules/ollama"
 )
 

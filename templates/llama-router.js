@@ -19,10 +19,9 @@ async function routeRequest(r) {
   if (!target) {
     r.return(404, JSON.stringify({
       error: {
-        message: 'model not found: ' + requested,
+        message: 'model not found: ' + requested + '; GET /v1/models with your key lists them',
         type: 'invalid_request_error',
         param: 'model',
-        available: Object.keys(MODELS).filter(k => k !== '_default'),
       },
     }) + '\n');
     return;

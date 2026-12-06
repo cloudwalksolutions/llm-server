@@ -59,6 +59,20 @@ test_model_list_requires_the_key() {
     echo -e "${GREEN}PASS${NC}: /v1/models without a key answered 401"
 }
 
+test_unknown_model_without_key_lists_nothing() {
+    echo "TEST: an unknown model asked for without the key is not told which models exist"
+    result=$(curl -s --max-time 15 "$ENDPOINT/v1/chat/completions" \
+        -H "Content-Type: application/json" \
+        -d '{"model":"no-such-model","messages":[{"role":"user","content":"hi"}]}' || true)
+    listed=$(echo "$result" | jq -r '.error.available // empty | length' 2>/dev/null || true)
+    if [[ -n "$listed" ]]; then
+        echo -e "${RED}FAIL${NC}: the 404 for an unknown model listed $listed model names without a key"
+        echo "$result"
+        exit 1
+    fi
+    echo -e "${GREEN}PASS${NC}: the 404 for an unknown model names no models"
+}
+
 # ── TEST 2 ────────────────────────────────────────────────────────────────────
 test_completion_reports_model() {
     echo "TEST: Chat completion response includes .model field and content"
@@ -187,6 +201,8 @@ else
     test_api_lists_models
     echo ""
     test_model_list_requires_the_key
+    echo ""
+    test_unknown_model_without_key_lists_nothing
     echo ""
     test_completion_reports_model
     echo ""

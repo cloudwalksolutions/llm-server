@@ -4,6 +4,8 @@
 __pycache__/
 .pytest_cache/
 go/cover.out
+go/cllm
+/dist/
 python/dist/
 
 # Secrets: .env holds LLAMA_API_KEY and SSH_PASS.

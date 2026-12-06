@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/cloudwalksolutions/llm-server/go/llm"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"github.com/cloudwalksolutions/llm-server/go/llm"
 	"google.golang.org/genai"
 )
 
@@ -57,6 +57,15 @@ var _ = Describe("GenerateText", func() {
 		text, err := llm.GenerateText(context.Background(), mock, "You are helpful", "hello")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(text).To(Equal("391"))
+	})
+
+	It("returns an empty answer when the model yields nothing", func() {
+		mock.SetResponses()
+
+		text, err := llm.GenerateText(context.Background(), mock, "", "hello")
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(text).To(BeEmpty())
 	})
 })
 
