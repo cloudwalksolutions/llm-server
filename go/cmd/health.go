@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"strconv"
 
 	"github.com/spf13/cobra"
@@ -23,6 +24,28 @@ func healthCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			comfy, _ := llm.DefaultComfyConfig()
+			hostFlag, _ := c.Flags().GetString("host")
+			from := map[string]string{
+				"server":      source(hostFlag != "", "LLM_HOST"),
+				"key":         source(false, "LLAMA_API_KEY"),
+				"comfyui":     source(false, "COMFYUI_API_HOST"),
+				"comfyui_key": source(false, "COMFYUI_MCP_KEY"),
+			}
+			asJSON, _ := c.Flags().GetBool("json")
+			if !asJSON {
+				t := newTable(c.OutOrStdout())
+				t.row("server", cfg.BaseURL, "from "+from["server"])
+				t.row("key", truncated(cfg.APIKey), "from "+from["key"])
+				if comfy.Endpoint != "" {
+					t.row("comfyui", comfy.Endpoint, "from "+from["comfyui"])
+					t.row("comfyui key", truncated(comfy.APIKey), "from "+from["comfyui_key"])
+				}
+				if err := t.print(); err != nil {
+					return err
+				}
+			}
+
 			if err := routerAnswers(c.Context(), cfg.BaseURL); err != nil {
 				return classified(err, cfg.BaseURL)
 			}
@@ -30,27 +53,32 @@ func healthCmd() *cobra.Command {
 			if err != nil {
 				return classified(err, cfg.BaseURL)
 			}
-			comfy, _ := llm.DefaultComfyConfig()
-			if asJSON, _ := c.Flags().GetBool("json"); asJSON {
-				report := map[string]any{"server": cfg.BaseURL, "key": truncated(cfg.APIKey), "router": "ok", "models": len(models)}
+			if asJSON {
+				report := map[string]any{"server": cfg.BaseURL, "key": truncated(cfg.APIKey), "router": "ok", "models": len(models), "from": from}
 				if comfy.Endpoint != "" {
 					report["comfyui"] = map[string]any{"server": comfy.Endpoint, "key": truncated(comfy.APIKey)}
 				}
 				return json.NewEncoder(c.OutOrStdout()).Encode(report)
 			}
 			t := newTable(c.OutOrStdout())
-			t.row("server", cfg.BaseURL)
-			t.row("key", truncated(cfg.APIKey)+" (accepted)")
 			t.row("router", "ok")
+			t.row("key", "accepted")
 			t.row("models", strconv.Itoa(len(models)))
-			if comfy.Endpoint != "" {
-				t.row("comfyui", comfy.Endpoint+" (key "+truncated(comfy.APIKey)+")")
-			}
 			return t.print()
 		},
 	}
 	health.Flags().Bool("json", false, "print the connection and the checks as one JSON object")
 	return health
+}
+
+func source(flagged bool, env string) string {
+	switch {
+	case flagged:
+		return "--host"
+	case os.Getenv(env) != "":
+		return "$" + env
+	}
+	return "~/.config/cllm/config.yaml"
 }
 
 func routerAnswers(ctx context.Context, base string) error {
