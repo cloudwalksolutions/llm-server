@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -29,6 +31,7 @@ func generateCmd() *cobra.Command {
 	generate.Flags().Int("width", 0, "width in pixels, 256 to 2048 in steps of 16 (the server's default when left out)")
 	generate.Flags().Int("height", 0, "height in pixels, 256 to 2048 in steps of 16 (the server's default when left out)")
 	generate.Flags().StringP("output", "o", "", "where to write the picture (default image.<ext>; - for stdout)")
+	generate.Flags().Bool("open", false, "open the picture with the system viewer once it is written")
 	return generate
 }
 
@@ -49,6 +52,7 @@ func videoCmd() *cobra.Command {
 	video.Flags().Int("seconds", 0, "length in seconds, 1 to 5 (the server's default when left out; each second takes minutes)")
 	video.Flags().String("resolution", "", "480p or 720p (the server's default when left out)")
 	video.Flags().StringP("output", "o", "", "where to write the clip (default video.<ext>; - for stdout)")
+	video.Flags().Bool("open", false, "open the clip with the system player once it is written")
 	return video
 }
 
@@ -76,5 +80,18 @@ func rendered(c *cobra.Command, kind string, render func(context.Context, *llm.C
 		return err
 	}
 	fmt.Fprintln(c.OutOrStdout(), filepath.Clean(output))
+	if show, _ := c.Flags().GetBool("open"); show {
+		return opened(output)
+	}
 	return nil
+}
+
+func opened(path string) error {
+	switch runtime.GOOS {
+	case "darwin":
+		return exec.Command("open", path).Start()
+	case "windows":
+		return exec.Command("cmd", "/c", "start", "", path).Start()
+	}
+	return exec.Command("xdg-open", path).Start()
 }
