@@ -8,9 +8,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cloudwalksolutions/llm-server/go/llm"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"github.com/cloudwalksolutions/llm-server/go/llm"
 	"google.golang.org/genai"
 )
 

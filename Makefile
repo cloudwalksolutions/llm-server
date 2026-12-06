@@ -30,7 +30,9 @@ help:
 	@echo "Testing:"
 	@echo "  make lint          Shellcheck all scripts, vet and lint the Go client"
 	@echo "  make test-unit     Offline tests: render/config, Go and Python clients (no server needed)"
-	@echo "  make go-test       Go client unit tests          (make go-integration: against the live server)"
+	@echo "  make go-test       Go client and cllm unit tests (make go-integration: against the live server)"
+	@echo "  make go-coverage   The Go coverage gate CI enforces"
+	@echo "  make check         lint + test-unit + go-coverage, the local gate"
 	@echo "  make py-test       Python client unit tests      (make py-integration: against the live server)"
 	@echo "  make test-context  Assert the effective per-request context window"
 	@echo "  make verify        Assert the running server matches llama.yaml"
@@ -55,6 +57,9 @@ help:
 	@echo ""
 	@echo "ComfyUI:"
 	@echo "  make comfyui-models  Put the models pinned in config/comfyui.yaml on the target"
+	@echo ""
+	@echo "cllm (the client CLI):"
+	@echo "  make cllm          Build ./go/cllm from go/cmd/cllm"
 
 .PHONY: setup
 setup:
@@ -137,6 +142,18 @@ go-lint:
 .PHONY: go-test
 go-test:
 	@cd go && go test -race -count=1 ./... -ginkgo.skip-file=_integration_test.go
+
+.PHONY: go-coverage
+go-coverage:
+	@cd go && go test -count=1 ./... -ginkgo.skip-file=_integration_test.go -coverprofile=cover.out -covermode=atomic -coverpkg=./... >/dev/null
+	@cd go && go run github.com/vladopajic/go-test-coverage/v2@v2.23.0 --config=./.testcoverage.yml
+
+.PHONY: cllm
+cllm:
+	@cd go && go build -o cllm ./cmd/cllm
+
+.PHONY: check
+check: lint test-unit go-coverage
 
 .PHONY: py-test
 py-test:

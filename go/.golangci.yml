@@ -1,7 +1,18 @@
 version: "2"
 
+formatters:
+  enable:
+    - gofmt
+
 linters:
   settings:
+    errcheck:
+      exclude-functions:
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+        - (*os.File).Close
+        - (io.ReadCloser).Close
     staticcheck:
       checks:
         - "all"

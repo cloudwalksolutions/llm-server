@@ -1,0 +1,7 @@
+profile: cover.out
+threshold:
+  total: 100
+exclude:
+  paths:
+    - cmd/cllm/main.go
+    - ^llm/

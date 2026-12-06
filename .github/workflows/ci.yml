@@ -61,6 +61,17 @@ jobs:
           sudo chmod +x /usr/local/bin/yq
       - run: make test-unit
 
+  coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - run: make go-coverage
+
   python-versions:
     runs-on: ubuntu-latest
     timeout-minutes: 10
