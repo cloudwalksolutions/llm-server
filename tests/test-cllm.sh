@@ -19,10 +19,9 @@ if [[ -z "${LLM_HOST:-}" ]]; then
     exit 1
 fi
 
-HOST_FLAG=()
-[[ -n "${LLM_ENDPOINT:-}" ]] && HOST_FLAG=(--host "$LLM_ENDPOINT")
+CLLM=(./go/cllm)
+[[ -n "${LLM_ENDPOINT:-}" ]] && CLLM+=(--host "$LLM_ENDPOINT")
 
-CLLM=./go/cllm
 DEFAULT_MODEL=$(yq -r .runtime.router_default config/llama.yaml)
 SEEING_MODEL=$(yq -r '.instances | to_entries[] | select(.value.mmproj_file != null) | .key' config/llama.yaml | head -1)
 PASSED=0
@@ -31,13 +30,12 @@ FAILED=0
 pass() { echo -e "${GREEN}PASS${NC}: $1"; PASSED=$((PASSED + 1)); }
 fail() { echo -e "${RED}FAIL${NC}: $1"; FAILED=$((FAILED + 1)); }
 
-cllm() { "$CLLM" "${HOST_FLAG[@]}" "$@"; }
-
 test_health_is_green() {
     echo "TEST: cllm health reports the router, the key and the models"
     local out
-    if out=$(cllm health) && grep -q 'router  ok' <<<"$out" && grep -q 'key     ok' <<<"$out"; then
-        pass "health: $(tr '\n' ' ' <<<"$out")"
+    out=$("${CLLM[@]}" health) || true
+    if grep -q 'router  ok' <<<"$out" && grep -q 'key     ok' <<<"$out"; then
+        pass "health: ${out//$'\n'/ }"
     else
         fail "health: $out"
     fi
@@ -46,19 +44,19 @@ test_health_is_green() {
 test_models_lists_the_router_default() {
     echo "TEST: cllm models lists the configured router default"
     local out
-    out=$(cllm models) || true
+    out=$("${CLLM[@]}" models) || true
     if grep -qx "$DEFAULT_MODEL" <<<"$out"; then
         pass "models lists $DEFAULT_MODEL"
     else
-        fail "models did not list $DEFAULT_MODEL, got: $(tr '\n' ' ' <<<"$out")"
+        fail "models did not list $DEFAULT_MODEL, got: ${out//$'\n'/ }"
     fi
 }
 
 test_streamed_and_unstreamed_answers_agree() {
     echo "TEST: a streamed and an unstreamed prompt both answer the question"
     local streamed whole
-    streamed=$(cllm -s "Answer with one word." "What is the capital of France?" 2>/dev/null) || true
-    whole=$(cllm --no-stream -s "Answer with one word." "What is the capital of France?" 2>/dev/null) || true
+    streamed=$("${CLLM[@]}" -s "Answer with one word." "What is the capital of France?" 2>/dev/null) || true
+    whole=$("${CLLM[@]}" --no-stream -s "Answer with one word." "What is the capital of France?" 2>/dev/null) || true
     if grep -qi paris <<<"$streamed" && grep -qi paris <<<"$whole"; then
         pass "both answers name Paris"
     else
@@ -68,10 +66,11 @@ test_streamed_and_unstreamed_answers_agree() {
 
 test_json_carries_usage_and_timings() {
     echo "TEST: --json carries the server's usage and timings"
-    local out
-    out=$(cllm --json "Say hi.") || true
+    local out summary
+    out=$("${CLLM[@]}" --json "Say hi.") || true
     if jq -e '.usage.total_tokens > 0 and .timings.predicted_n > 0' <<<"$out" >/dev/null 2>&1; then
-        pass "usage and timings present: $(jq -c '{usage, timings}' <<<"$out")"
+        summary=$(jq -c '{usage, timings}' <<<"$out") || true
+        pass "usage and timings present: $summary"
     else
         fail "no usage or timings in: $out"
     fi
@@ -84,7 +83,7 @@ test_tools_yield_a_call() {
     cat >"$tools" <<'JSON'
 [{"type":"function","function":{"name":"get_weather","description":"The weather now","parameters":{"type":"object","properties":{"location":{"type":"string"}},"required":["location"]}}}]
 JSON
-    out=$(cllm --tools "$tools" "What is the weather in Chicago right now? Use the tool." 2>/dev/null) || true
+    out=$("${CLLM[@]}" --tools "$tools" "What is the weather in Chicago right now? Use the tool." 2>/dev/null) || true
     rm -f "$tools"
     if jq -e '.[0].name == "get_weather" and (.[0].arguments.location | test("Chicago"; "i"))' <<<"$out" >/dev/null 2>&1; then
         pass "the model called get_weather for Chicago"
@@ -100,7 +99,7 @@ test_a_picture_is_seen() {
         return
     fi
     local out
-    out=$(cllm -m "$SEEING_MODEL" -a tests/fixtures/img/pelican.png "What bird is this? Answer with one word." 2>/dev/null) || true
+    out=$("${CLLM[@]}" -m "$SEEING_MODEL" -a tests/fixtures/img/pelican.png "What bird is this? Answer with one word." 2>/dev/null) || true
     if grep -qi pelican <<<"$out"; then
         pass "$SEEING_MODEL saw the pelican"
     else
@@ -111,7 +110,7 @@ test_a_picture_is_seen() {
 test_a_wrong_key_exits_4() {
     echo "TEST: a refused key exits 4"
     local code=0
-    LLAMA_API_KEY=wrong cllm models >/dev/null 2>&1 || code=$?
+    LLAMA_API_KEY=wrong "${CLLM[@]}" models >/dev/null 2>&1 || code=$?
     if [[ $code -eq 4 ]]; then
         pass "a wrong key exits 4"
     else
@@ -122,7 +121,7 @@ test_a_wrong_key_exits_4() {
 test_an_unknown_model_exits_3_and_names_the_routed() {
     echo "TEST: an unknown model exits 3 and names the models the server routes"
     local code=0 err
-    err=$(cllm -m no-such-model hi 2>&1 >/dev/null) || code=$?
+    err=$("${CLLM[@]}" -m no-such-model hi 2>&1 >/dev/null) || code=$?
     if [[ $code -eq 3 ]] && grep -q "$DEFAULT_MODEL" <<<"$err"; then
         pass "exit 3: $err"
     else
