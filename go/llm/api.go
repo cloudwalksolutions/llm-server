@@ -3,7 +3,6 @@ package llm
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"iter"
 	"os"
@@ -74,17 +73,6 @@ type Done struct{ Response *Response }
 func (TextDelta) streamed()      {}
 func (ReasoningDelta) streamed() {}
 func (Done) streamed()           {}
-
-func Open() (*LlamaCpp, error) {
-	settings, err := LoadSettings()
-	if err != nil {
-		return nil, err
-	}
-	if settings.Host.Value == "" {
-		return nil, errors.New("no server configured: set LLM_HOST or run `cllm config set host <host>`")
-	}
-	return NewLlamaCpp(LlamaCppConfig{BaseURL: settings.BaseURL(), APIKey: settings.Key.Value}), nil
-}
 
 func (l *LlamaCpp) Generate(ctx context.Context, req Request) (*Response, error) {
 	adkReq, err := req.asADKRequest()

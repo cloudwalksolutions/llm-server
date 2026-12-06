@@ -27,7 +27,7 @@ func usage(err error) error { return &exitError{code: exitUsage, err: err} }
 
 func classified(err error, host string) error {
 	if errors.Is(err, llm.ErrUnauthorized) {
-		return &exitError{code: exitAuth, err: fmt.Errorf("%s refused the key; set LLAMA_API_KEY or run `cllm config set key <key>`", host)}
+		return &exitError{code: exitAuth, err: fmt.Errorf("%s refused the key; set LLAMA_API_KEY, or key in ~/.config/cllm/config.yaml", host)}
 	}
 	return &exitError{code: exitServer, err: err}
 }

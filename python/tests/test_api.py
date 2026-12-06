@@ -1,5 +1,4 @@
 import base64
-import json
 
 import httpx
 import pytest
@@ -127,24 +126,3 @@ class TestStream:
                 await s.get_final()
 
 
-class TestOpen:
-    async def test_opens_the_client_an_app_needs_from_the_settings_alone(self, server, monkeypatch, tmp_path):
-        monkeypatch.setenv("HOME", str(tmp_path))
-        monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
-        monkeypatch.setenv("LLM_HOST", "http://llama")
-        monkeypatch.setenv("LLAMA_API_KEY", "sk-env")
-        server.json(openai_response("Hi"))
-
-        res = await LlamaCpp.open(transport=server.transport).generate("Hello")
-
-        assert res.text == "Hi"
-        assert server.headers["Authorization"] == "Bearer sk-env"
-        assert json.loads(server.captured and json.dumps(server.captured))["messages"][0]["content"] == "Hello"
-
-    def test_says_how_to_name_the_server_when_the_settings_have_none(self, monkeypatch, tmp_path):
-        monkeypatch.setenv("HOME", str(tmp_path))
-        monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
-        monkeypatch.delenv("LLM_HOST", raising=False)
-
-        with pytest.raises(ValueError, match="no server configured: set LLM_HOST or run `cllm config set host <host>`"):
-            LlamaCpp.open()

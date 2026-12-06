@@ -24,7 +24,7 @@ from cloudwalk_llm.openai import (
     usage_metadata,
     with_system_instruction,
 )
-from cloudwalk_llm.settings import Settings
+from cloudwalk_llm.config import default_config
 from cloudwalk_llm.thinking import ThinkingLevel, thinking_on
 
 FINISH_REASONS = {
@@ -57,10 +57,10 @@ class LlamaCpp(BaseLlm):
 
     @classmethod
     def open(cls, model: str = "", **overrides: Any) -> "LlamaCpp":
-        settings = Settings.load()
-        if not settings.host.value:
-            raise ValueError("no server configured: set LLM_HOST or run `cllm config set host <host>`")
-        return cls(model=model, base_url=settings.base_url, api_key=settings.key.value, **overrides)
+        config = default_config()
+        if not config["base_url"]:
+            raise ValueError("no server configured: set LLM_HOST, or host in ~/.config/cllm/config.yaml")
+        return cls(model=model, **config, **overrides)
 
     async def generate(
         self, prompt: str, *, system: str = "", images: list[Image] | None = None,

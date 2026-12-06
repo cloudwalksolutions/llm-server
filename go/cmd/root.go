@@ -24,7 +24,7 @@ func RunContext(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	}
 	root.SetVersionTemplate("cllm version {{.Version}}\n")
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usage(err) })
-	root.PersistentFlags().String("host", "", "the server, as a hostname or URL (else LLM_HOST, else the config file)")
+	root.PersistentFlags().String("host", "", "the server, as a hostname or URL (else LLM_HOST, else host in ~/.config/cllm/config.yaml)")
 	root.PersistentFlags().Int("retries", 5, "how many times to retry a request the server fails or refuses to take, as the client package does")
 	root.PersistentFlags().Duration("timeout", 10*time.Minute, "how long to wait for one request")
 	root.Flags().StringP("model", "m", "", "the model to ask; the server's default when left out (cllm models lists them)")
@@ -34,7 +34,7 @@ func RunContext(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	root.Flags().StringP("reasoning", "r", "", "how hard the model thinks first: off, low, medium or high (off when left out, as the client package does)")
 	root.Flags().String("tools", "", "a JSON file of OpenAI tool definitions to offer; prints the calls the model makes and never runs them")
 	root.Flags().Bool("json", false, "print one JSON object: content, reasoning, tool_calls, usage, timings")
-	root.AddCommand(modelsCmd(), healthCmd(), configCmd())
+	root.AddCommand(modelsCmd(), healthCmd())
 	root.SetArgs(append([]string{}, args...))
 	root.SetOut(stdout)
 	root.SetErr(stderr)
