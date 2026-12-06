@@ -44,8 +44,10 @@ func HostURL(host string) string {
 }
 
 type configFile struct {
-	Host string `yaml:"host"`
-	Key  string `yaml:"key"`
+	Host        string `yaml:"host"`
+	Key         string `yaml:"key"`
+	ComfyUIHost string `yaml:"comfyui_host"`
+	ComfyUIKey  string `yaml:"comfyui_key"`
 }
 
 func configPath() (string, error) {

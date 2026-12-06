@@ -5,7 +5,7 @@ from urllib.request import urlopen
 import pytest
 from google.genai import types
 
-from cloudwalk_llm import LlamaCpp, LlmServerError, Ollama, ThinkingLevel, extract_text
+from cloudwalk_llm import Comfy, LlamaCpp, LlmServerError, Ollama, ThinkingLevel, extract_text
 from tests.conftest import collect, function_call, function_response_request, generate, required_weather_request, weather_request
 
 pytestmark = pytest.mark.integration
@@ -33,6 +33,15 @@ def live():
 class TestLlamaCppAgainstTheLiveServer:
     async def test_generates_a_text_response(self, live):
         assert await generate(live(), "Say hello")
+
+    async def test_generates_a_small_picture_through_the_comfyui_mcp_endpoint(self):
+        if not os.environ.get("COMFYUI_MCP_KEY"):
+            pytest.skip("COMFYUI_MCP_KEY not set")
+
+        media = await Comfy.open().generate("a pelican on a pier", width=256, height=256)
+
+        assert media.mime_type == "image/png"
+        assert media.data[:4] == b"\x89PNG"
 
     async def test_transcribes_the_recording_in_the_fixtures_through_the_router(self, live):
         transcript = await live().transcribe("../tests/fixtures/audio/jfk.wav", format="verbose_json")

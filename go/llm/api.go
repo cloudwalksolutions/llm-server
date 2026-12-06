@@ -62,17 +62,13 @@ type Usage struct {
 	TotalTokens      int `json:"total_tokens"`
 }
 
-type Event interface{ streamed() }
+type Event any
 
 type TextDelta struct{ Text string }
 
 type ReasoningDelta struct{ Text string }
 
 type Done struct{ Response *Response }
-
-func (TextDelta) streamed()      {}
-func (ReasoningDelta) streamed() {}
-func (Done) streamed()           {}
 
 func (l *LlamaCpp) Generate(ctx context.Context, req Request) (*Response, error) {
 	adkReq, err := req.asADKRequest()
