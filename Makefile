@@ -40,6 +40,7 @@ help:
 	@echo "  make test-knobs    Assert every llama.yaml knob reaches the live server"
 	@echo "  make test          Run API tests"
 	@echo "  make test-models   Run model selection tests"
+	@echo "  make test-cllm     Run the cllm binary against the live server: proves go/llm, the router and the instances"
 	@echo "  make benchmark     Run load tests (k6)"
 	@echo "  make bench-agent   Streamed + tool-calling + multi-turn; gates on correctness"
 	@echo ""
@@ -243,6 +244,10 @@ switch-model:
 .PHONY: test-models
 test-models:
 	@./tests/test-model-selection.sh
+
+.PHONY: test-cllm
+test-cllm:
+	@./tests/test-cllm.sh
 
 .PHONY: tunnel-reconfigure
 tunnel-reconfigure:
