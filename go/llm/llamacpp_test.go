@@ -516,6 +516,28 @@ var _ = Describe("LlamaCpp", func() {
 			Expect(fc.Args).To(HaveKeyWithValue("location", "Chicago"))
 		})
 
+		It("surfaces a call whose arguments are not JSON as an error, not a call with no arguments", func() {
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				writeOpenAIToolCallResponse(w, "get_weather", `{"location": `)
+			}))
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model"})
+
+			_, err := collectText(model, userRequest("What is the weather?"), false)
+
+			Expect(err).To(MatchError(`llama.cpp called get_weather with arguments that are not JSON: {"location": `))
+		})
+
+		It("surfaces a streamed call whose arguments are not JSON as an error", func() {
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				writeOpenAIStreamToolCallResponse(w, "get_weather", `{"location": `)
+			}))
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model"})
+
+			_, err := collectText(model, userRequest("What is the weather?"), true)
+
+			Expect(err).To(MatchError(`llama.cpp called get_weather with arguments that are not JSON: {"location": `))
+		})
+
 		It("converts FunctionResponse content back to the LLM", func() {
 			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				capture(w, r)

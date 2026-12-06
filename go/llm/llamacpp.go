@@ -140,9 +140,10 @@ func (l *LlamaCpp) complete(ctx context.Context, params openai.ChatCompletionNew
 	}
 
 	choice := completion.Choices[0]
-	var toolCalls []*genai.Part
-	for _, call := range choice.Message.ToolCalls {
-		toolCalls = append(toolCalls, functionCallPart(call.ID, call.Function.Name, call.Function.Arguments))
+	toolCalls, err := callParts(choice.Message.ToolCalls)
+	if err != nil {
+		yield(nil, err)
+		return
 	}
 	answer, err := answerParts(plainSpaces.Replace(choice.Message.Content), toolCalls, forced)
 	if err != nil {
@@ -211,8 +212,10 @@ func (l *LlamaCpp) streamed(ctx context.Context, params openai.ChatCompletionNew
 
 	var toolCalls []*genai.Part
 	if len(accumulator.Choices) > 0 {
-		for _, call := range accumulator.Choices[0].Message.ToolCalls {
-			toolCalls = append(toolCalls, functionCallPart(call.ID, call.Function.Name, call.Function.Arguments))
+		var err error
+		if toolCalls, err = callParts(accumulator.Choices[0].Message.ToolCalls); err != nil {
+			yield(nil, err)
+			return
 		}
 	}
 	answer, err := answerParts(accumulated, toolCalls, forced)
@@ -237,10 +240,18 @@ func extraString(fields map[string]respjson.Field, key string) string {
 	return text
 }
 
-func functionCallPart(id, name, arguments string) *genai.Part {
-	var args map[string]any
-	_ = json.Unmarshal([]byte(arguments), &args)
-	return &genai.Part{FunctionCall: &genai.FunctionCall{ID: id, Name: name, Args: args}}
+func callParts(calls []openai.ChatCompletionMessageToolCallUnion) ([]*genai.Part, error) {
+	var parts []*genai.Part
+	for _, call := range calls {
+		args := map[string]any{}
+		if call.Function.Arguments != "" {
+			if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil {
+				return nil, fmt.Errorf("llama.cpp called %s with arguments that are not JSON: %s", call.Function.Name, call.Function.Arguments)
+			}
+		}
+		parts = append(parts, &genai.Part{FunctionCall: &genai.FunctionCall{ID: call.ID, Name: call.Function.Name, Args: args}})
+	}
+	return parts, nil
 }
 
 func answerParts(content string, toolCalls []*genai.Part, forced bool) ([]*genai.Part, error) {

@@ -5,6 +5,8 @@ from typing import Any
 from google.adk.models.llm_request import LlmRequest
 from google.genai import types
 
+from cloudwalk_llm.errors import LlmServerError
+
 PLAIN_SPACES = str.maketrans({" ": " ", " ": " "})
 
 
@@ -126,7 +128,7 @@ def tool_call_part(call_id: str | None, name: str, arguments: str) -> types.Part
     try:
         args = json.loads(arguments) if arguments else {}
     except json.JSONDecodeError:
-        args = {}
+        raise LlmServerError(f"llama.cpp called {name} with arguments that are not JSON: {arguments}") from None
     return types.Part(function_call=types.FunctionCall(id=call_id, name=name, args=args))
 
 

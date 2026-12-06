@@ -315,6 +315,18 @@ class TestWithToolCalling:
         assert call.name == "get_weather"
         assert call.args == {"location": "Chicago"}
 
+    async def test_a_call_whose_arguments_are_not_json_is_an_error_not_a_call_with_no_arguments(self, server):
+        server.json(openai_tool_call_response("get_weather", '{"location": '))
+
+        with pytest.raises(LlmServerError, match='llama.cpp called get_weather with arguments that are not JSON: {"location": '):
+            await collect(llamacpp(server), user_request("What is the weather?"), stream=False)
+
+    async def test_a_streamed_call_whose_arguments_are_not_json_is_an_error(self, server):
+        server.stream(openai_stream_tool_call("get_weather", '{"location": '))
+
+        with pytest.raises(LlmServerError, match="arguments that are not JSON"):
+            await collect(llamacpp(server), user_request("What is the weather?"), stream=True)
+
     async def test_sends_a_function_response_back_as_a_tool_message(self, server):
         server.json(openai_response("It is sunny in Chicago"))
 
