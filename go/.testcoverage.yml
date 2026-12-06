@@ -4,4 +4,3 @@ threshold:
 exclude:
   paths:
     - cmd/cllm/main.go
-    - ^llm/

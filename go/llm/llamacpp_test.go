@@ -3,6 +3,8 @@ package llm_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -50,6 +52,22 @@ var _ = Describe("LlamaCpp", func() {
 			_, err := generate(model, "Hello", true)
 			Expect(err).To(MatchError(ContainSubstring("status 500")))
 		})
+
+		It("surfaces a base URL it cannot request as an error", func() {
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: "::", Model: "test-model"})
+
+			_, err := generate(model, "Hello", false)
+
+			Expect(err).To(MatchError(ContainSubstring("failed to create request")))
+		})
+
+		It("surfaces a sampling setting it cannot send as an error", func() {
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model", Temperature: math.NaN()})
+
+			_, err := generate(model, "Hello", false)
+
+			Expect(err).To(MatchError(ContainSubstring("failed to marshal request")))
+		})
 	})
 
 	Context("with a successful response", func() {
@@ -59,6 +77,10 @@ var _ = Describe("LlamaCpp", func() {
 				writeOpenAIResponse(w, "Hi there")
 			}))
 			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model"})
+		})
+
+		It("is named after its model", func() {
+			Expect(model.Name()).To(Equal("test-model"))
 		})
 
 		It("returns the content", func() {
@@ -79,6 +101,24 @@ var _ = Describe("LlamaCpp", func() {
 			Expect(text).To(Equal("Dr. Quigley's Marina"))
 		})
 
+		It("surfaces an answer cut off mid-body as an error, not a short answer", func() {
+			server.Config.Handler = cutOffMidStream(`{"choices":[`)
+
+			_, err := generate(model, "Hello", false)
+
+			Expect(err).To(MatchError(ContainSubstring("failed to read response")))
+		})
+
+		It("surfaces an answer that is not JSON as an error", func() {
+			server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprint(w, "<html>upstream timed out</html>")
+			})
+
+			_, err := generate(model, "Hello", false)
+
+			Expect(err).To(MatchError(ContainSubstring("failed to unmarshal response")))
+		})
+
 		It("surfaces token usage on the response", func() {
 			usage, err := collectUsage(model, false)
 			Expect(err).NotTo(HaveOccurred())
@@ -96,6 +136,24 @@ var _ = Describe("LlamaCpp", func() {
 			first := messages[0].(map[string]any)
 			Expect(first["role"]).To(Equal("system"))
 			Expect(first["content"]).To(Equal("Be helpful"))
+		})
+
+		It("caps the answer at the configured max tokens", func() {
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model", MaxTokens: 4096})
+
+			_, err := generate(model, "Hello", false)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(captured).To(HaveKeyWithValue("max_tokens", BeEquivalentTo(4096)))
+		})
+
+		It("sends no system message when the system instruction has no text", func() {
+			_, err := generateWithSystem(model, "Hello", "", false)
+
+			Expect(err).NotTo(HaveOccurred())
+			messages := captured["messages"].([]any)
+			Expect(messages).To(HaveLen(1))
+			Expect(messages[0].(map[string]any)["role"]).To(Equal("user"))
 		})
 
 		It("sends API key in Authorization header", func() {
@@ -179,6 +237,29 @@ var _ = Describe("LlamaCpp", func() {
 			Expect(usage.PromptTokenCount).To(Equal(int32(5)))
 			Expect(usage.CandidatesTokenCount).To(Equal(int32(3)))
 			Expect(captured["stream_options"]).To(HaveKeyWithValue("include_usage", true))
+		})
+
+		It("ignores a data line that is not a chunk and still assembles the rest", func() {
+			server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprint(w, "data: not a chunk\n\n")
+				writeOpenAIStreamResponse(w, "Hello", " world")
+			})
+
+			text, err := generate(model, "Hello", true)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(text).To(Equal("Hello world"))
+		})
+
+		It("stops after the first chunk when the consumer stops reading", func() {
+			var seen []string
+			for resp, err := range model.GenerateContent(context.Background(), userRequest("Hello"), true) {
+				Expect(err).NotTo(HaveOccurred())
+				seen = append(seen, llm.ExtractText(resp.Content))
+				break
+			}
+
+			Expect(seen).To(Equal([]string{"Hello"}))
 		})
 
 		It("surfaces a stream cut off mid-answer as an error, not a short answer", func() {
@@ -299,6 +380,18 @@ var _ = Describe("LlamaCpp", func() {
 
 				Expect(err).To(MatchError(ContainSubstring("required tool call")))
 			})
+
+			It("surfaces a streamed reply that is not a call of a declared tool as an error", func() {
+				server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					writeOpenAIStreamResponse(w, "Hello!", " How can I help?")
+				}))
+				model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model"})
+
+				responses, err := collectResponses(model, requiredWeatherRequest("What is the weather?"), true)
+
+				Expect(err).To(MatchError(ContainSubstring("required tool call")))
+				Expect(responses).To(BeEmpty())
+			})
 		})
 
 		It("parses tool_calls from the LLM into FunctionCall parts", func() {
@@ -382,6 +475,22 @@ var _ = Describe("LlamaCpp", func() {
 				{Text: "The answer is 42"},
 			}))
 		})
+
+		It("stops after the first thought when the consumer stops reading", func() {
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeOpenAIStreamWithReasoning(w, "Let me think...", "The answer is 42")
+			}))
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model", Thinking: llm.ThinkingMedium})
+
+			var seen []*genai.Part
+			for resp, err := range model.GenerateContent(context.Background(), userRequest("What is the answer?"), true) {
+				Expect(err).NotTo(HaveOccurred())
+				seen = append(seen, resp.Content.Parts...)
+				break
+			}
+
+			Expect(seen).To(Equal([]*genai.Part{{Text: "Let me think...", Thought: true}}))
+		})
 	})
 
 	Context("with a thinking level", func() {
@@ -443,6 +552,49 @@ var _ = Describe("LlamaCpp", func() {
 				{Text: "Let me think...", Thought: true},
 				{Text: "The answer is 42"},
 			}))
+		})
+	})
+
+	Context("IsAvailable", func() {
+		var models http.HandlerFunc
+
+		BeforeEach(func() {
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				models(w, r)
+			}))
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model", APIKey: "sk-test", HTTPClient: &http.Client{}})
+		})
+
+		It("is available when the server lists its models to the API key", func() {
+			var header, path string
+			models = func(w http.ResponseWriter, r *http.Request) {
+				header, path = r.Header.Get("Authorization"), r.URL.Path
+				_, _ = fmt.Fprint(w, `{"data":[]}`)
+			}
+
+			Expect(model.IsAvailable(context.Background())).To(BeTrue())
+			Expect(path).To(Equal("/v1/models"))
+			Expect(header).To(Equal("Bearer sk-test"))
+		})
+
+		It("is unavailable when the server refuses to list its models", func() {
+			models = func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusUnauthorized)
+			}
+
+			Expect(model.IsAvailable(context.Background())).To(BeFalse())
+		})
+
+		It("is unavailable when the server cannot be reached", func() {
+			server.Close()
+
+			Expect(model.IsAvailable(context.Background())).To(BeFalse())
+		})
+
+		It("is unavailable at a base URL it cannot request", func() {
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: "::", Model: "test-model"})
+
+			Expect(model.IsAvailable(context.Background())).To(BeFalse())
 		})
 	})
 

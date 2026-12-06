@@ -58,6 +58,15 @@ var _ = Describe("GenerateText", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(text).To(Equal("391"))
 	})
+
+	It("returns an empty answer when the model yields nothing", func() {
+		mock.SetResponses()
+
+		text, err := llm.GenerateText(context.Background(), mock, "", "hello")
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(text).To(BeEmpty())
+	})
 })
 
 var _ = Describe("ConvertTools", func() {

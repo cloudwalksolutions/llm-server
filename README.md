@@ -298,12 +298,13 @@ and return the model's reasoning as thought parts.
 
 | Language | Path | Install |
 |---|---|---|
-| Go | `go/llm` | `go get github.com/cloudwalksolutions/llm-server/go@go/v0.1.0` |
-| Python | `python/cloudwalk_llm` | `cloudwalk-llm @ git+https://github.com/cloudwalksolutions/llm-server@python/v0.1.0#subdirectory=python` |
+| Go | `go/llm` | `go get github.com/cloudwalksolutions/llm-server/go@go/vX.Y.Z` |
+| Python | `python/cloudwalk_llm` | `cloudwalk-llm @ git+https://github.com/cloudwalksolutions/llm-server@python/vX.Y.Z#subdirectory=python` |
 
 Each package takes its connection settings as arguments and reads no environment, so apps keep
 their own settings. A release is two tags on the same commit, `go/vX.Y.Z` and `python/vX.Y.Z`,
-because Go finds a module in a subdirectory only by a tag carrying that prefix.
+because Go finds a module in a subdirectory only by a tag carrying that prefix; pick the newest
+of each from `git tag --list 'go/v*' 'python/v*'`.
 
 `make test-unit` runs both packages offline. `make go-integration` and `make py-integration` run
 them against the server in `.env` and an Ollama: a local one when it answers on
