@@ -143,6 +143,24 @@ var _ = Describe("LlamaCpp", func() {
 			Expect(usage.CandidatesTokenCount).To(Equal(int32(3)))
 		})
 
+		It("carries the server's timings on the response, verbatim", func() {
+			responses, err := collectResponses(model, userRequest("Hello"), false)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(responses[0].CustomMetadata).To(HaveKeyWithValue("timings", map[string]any{"prompt_n": 5.0, "predicted_n": 3.0, "predicted_per_second": 40.5}))
+		})
+
+		It("carries no timings when the server sends none", func() {
+			server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(w, map[string]any{"choices": []map[string]any{{"message": map[string]string{"role": "assistant", "content": "Hi"}}}})
+			})
+
+			responses, err := collectResponses(model, userRequest("Hello"), false)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(responses[0].CustomMetadata).To(BeNil())
+		})
+
 		It("prepends system instruction to messages", func() {
 			text, err := generateWithSystem(model, "Hello", "Be helpful", false)
 			Expect(err).NotTo(HaveOccurred())
@@ -266,6 +284,15 @@ var _ = Describe("LlamaCpp", func() {
 			Expect(usage.PromptTokenCount).To(Equal(int32(5)))
 			Expect(usage.CandidatesTokenCount).To(Equal(int32(3)))
 			Expect(captured["stream_options"]).To(HaveKeyWithValue("include_usage", true))
+		})
+
+		It("carries the server's timings on the final streamed response", func() {
+			responses, err := collectResponses(model, userRequest("Hello"), true)
+
+			Expect(err).NotTo(HaveOccurred())
+			final := responses[len(responses)-1]
+			Expect(final.CustomMetadata).To(HaveKeyWithValue("timings", map[string]any{"prompt_n": 5.0, "predicted_n": 3.0, "predicted_per_second": 40.5}))
+			Expect(responses[0].CustomMetadata).To(BeNil())
 		})
 
 		It("surfaces a data line that is not a chunk as an error, not a shorter answer", func() {

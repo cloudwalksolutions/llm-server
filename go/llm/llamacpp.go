@@ -152,10 +152,20 @@ func (l *LlamaCpp) complete(ctx context.Context, params openai.ChatCompletionNew
 
 	yield(&adkmodel.LLMResponse{
 		Content:       &genai.Content{Role: "model", Parts: append(thoughtParts(extraString(choice.Message.JSON.ExtraFields, "reasoning_content")), answer...)},
-		UsageMetadata: usageMetadata(int(completion.Usage.PromptTokens), int(completion.Usage.CompletionTokens)),
-		FinishReason:  genai.FinishReason(choice.FinishReason),
-		TurnComplete:  true,
+		UsageMetadata:  usageMetadata(int(completion.Usage.PromptTokens), int(completion.Usage.CompletionTokens)),
+		CustomMetadata: timingsOf(completion.JSON.ExtraFields),
+		FinishReason:   genai.FinishReason(choice.FinishReason),
+		TurnComplete:   true,
 	}, nil)
+}
+
+func timingsOf(fields map[string]respjson.Field) map[string]any {
+	var timings map[string]any
+	_ = json.Unmarshal([]byte(fields["timings"].Raw()), &timings)
+	if timings == nil {
+		return nil
+	}
+	return map[string]any{"timings": timings}
 }
 
 func (l *LlamaCpp) streamed(ctx context.Context, params openai.ChatCompletionNewParams, opts []option.RequestOption, forced bool, yield func(*adkmodel.LLMResponse, error) bool) {
@@ -165,11 +175,15 @@ func (l *LlamaCpp) streamed(ctx context.Context, params openai.ChatCompletionNew
 	var accumulator openai.ChatCompletionAccumulator
 	var accumulated, reasoning string
 	var usage *genai.GenerateContentResponseUsageMetadata
+	var metadata map[string]any
 	for stream.Next() {
 		chunk := stream.Current()
 		accumulator.AddChunk(chunk)
 		if chunk.JSON.Usage.Valid() {
 			usage = usageMetadata(int(chunk.Usage.PromptTokens), int(chunk.Usage.CompletionTokens))
+		}
+		if timings := timingsOf(chunk.JSON.ExtraFields); timings != nil {
+			metadata = timings
 		}
 		if len(chunk.Choices) == 0 {
 			continue
@@ -206,7 +220,7 @@ func (l *LlamaCpp) streamed(ctx context.Context, params openai.ChatCompletionNew
 		yield(nil, err)
 		return
 	}
-	yield(finalStreamResponse(reasoning, answer, usage), nil)
+	yield(finalStreamResponse(reasoning, answer, usage, metadata), nil)
 }
 
 func failed(what string, err error) error {
@@ -317,12 +331,13 @@ func partialResponse(parts []*genai.Part) *adkmodel.LLMResponse {
 	}
 }
 
-func finalStreamResponse(reasoning string, answer []*genai.Part, usage *genai.GenerateContentResponseUsageMetadata) *adkmodel.LLMResponse {
+func finalStreamResponse(reasoning string, answer []*genai.Part, usage *genai.GenerateContentResponseUsageMetadata, metadata map[string]any) *adkmodel.LLMResponse {
 	return &adkmodel.LLMResponse{
-		Content:       &genai.Content{Role: "model", Parts: append(thoughtParts(reasoning), answer...)},
-		UsageMetadata: usage,
-		TurnComplete:  true,
-		Partial:       false,
+		Content:        &genai.Content{Role: "model", Parts: append(thoughtParts(reasoning), answer...)},
+		UsageMetadata:  usage,
+		CustomMetadata: metadata,
+		TurnComplete:   true,
+		Partial:        false,
 	}
 }
 

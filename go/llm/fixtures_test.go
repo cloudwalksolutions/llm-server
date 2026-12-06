@@ -139,12 +139,15 @@ func writeJSON(w http.ResponseWriter, body any) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
+var serverTimings = map[string]any{"prompt_n": 5, "predicted_n": 3, "predicted_per_second": 40.5}
+
 func writeOpenAIResponse(w http.ResponseWriter, content string) {
 	writeJSON(w, map[string]any{
 		"choices": []map[string]any{
 			{"message": map[string]string{"role": "assistant", "content": content}, "finish_reason": "stop"},
 		},
-		"usage": map[string]int{"prompt_tokens": 5, "completion_tokens": 3},
+		"usage":   map[string]int{"prompt_tokens": 5, "completion_tokens": 3},
+		"timings": serverTimings,
 	})
 }
 
@@ -168,7 +171,8 @@ func writeOpenAIStreamResponse(w http.ResponseWriter, words ...string) {
 		_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"%s\"},\"finish_reason\":%s}]}\n\n", word, finish)
 		flusher.Flush()
 	}
-	_, _ = fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":3,\"total_tokens\":8}}\n\n")
+	timings, _ := json.Marshal(serverTimings)
+	_, _ = fmt.Fprintf(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":3,\"total_tokens\":8},\"timings\":%s}\n\n", timings)
 	flusher.Flush()
 	_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
 	flusher.Flush()

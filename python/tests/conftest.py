@@ -104,6 +104,9 @@ def function_call(responses):
     return None
 
 
+SERVER_TIMINGS = {"prompt_n": 5, "predicted_n": 3, "predicted_per_second": 40.5}
+
+
 def openai_response(content: str, reasoning: str | None = None) -> dict:
     message = {"role": "assistant", "content": content}
     if reasoning is not None:
@@ -111,6 +114,7 @@ def openai_response(content: str, reasoning: str | None = None) -> dict:
     return {
         "choices": [{"message": message, "finish_reason": "stop"}],
         "usage": {"prompt_tokens": 5, "completion_tokens": 3},
+        "timings": SERVER_TIMINGS,
     }
 
 
@@ -132,7 +136,7 @@ def sse(*chunks: dict) -> str:
 def openai_stream(*words: str) -> str:
     chunks = [{"choices": [{"delta": {"content": word}, "finish_reason": "stop" if i == len(words) - 1 else None}]}
               for i, word in enumerate(words)]
-    chunks.append({"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8}})
+    chunks.append({"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8}, "timings": SERVER_TIMINGS})
     return sse(*chunks)
 
 

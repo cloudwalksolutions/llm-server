@@ -117,6 +117,20 @@ class TestWithASuccessfulResponse:
         assert response.partial is False
         assert response.turn_complete is True
 
+    async def test_carries_the_servers_timings_on_the_response_verbatim(self, server):
+        server.json(openai_response("Hi there"))
+
+        [response] = await collect(llamacpp(server), user_request("Hello"), stream=False)
+
+        assert response.custom_metadata == {"timings": {"prompt_n": 5, "predicted_n": 3, "predicted_per_second": 40.5}}
+
+    async def test_carries_no_timings_when_the_server_sends_none(self, server):
+        server.json({"choices": [{"message": {"role": "assistant", "content": "Hi"}}]})
+
+        [response] = await collect(llamacpp(server), user_request("Hello"), stream=False)
+
+        assert response.custom_metadata is None
+
     async def test_prepends_system_instruction_to_messages(self, server):
         server.json(openai_response("Hi there"))
 
@@ -169,6 +183,14 @@ class TestWithStreamingEnabled:
         assert extract_text(final.content) == "Hello world!"
         assert final.usage_metadata.prompt_token_count == 5
         assert final.usage_metadata.candidates_token_count == 3
+
+    async def test_carries_the_servers_timings_on_the_final_streamed_response(self, server):
+        server.stream(openai_stream("Hello", " world"))
+
+        responses = await collect(llamacpp(server), user_request("Hello"), stream=True)
+
+        assert responses[-1].custom_metadata == {"timings": {"prompt_n": 5, "predicted_n": 3, "predicted_per_second": 40.5}}
+        assert responses[0].custom_metadata is None
 
     async def test_a_data_line_that_is_not_a_chunk_is_an_error_not_a_shorter_answer(self, server):
         server.stream("data: not a chunk\n\n" + openai_stream("Hello", " world"))

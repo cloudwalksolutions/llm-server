@@ -128,6 +128,7 @@ class LlamaCpp(BaseLlm):
         return LlmResponse(
             content=types.Content(role="model", parts=thought_parts(extra(message, "reasoning_content")) + answer),
             usage_metadata=usage_metadata(usage.prompt_tokens if usage else 0, usage.completion_tokens if usage else 0),
+            custom_metadata=timings_of(completion),
             finish_reason=FINISH_REASONS.get(choice.finish_reason),
             partial=False,
             turn_complete=True,
@@ -137,10 +138,12 @@ class LlamaCpp(BaseLlm):
         accumulated = ""
         reasoning = ""
         usage = None
+        metadata = None
         tool_calls = ToolCallAccumulator()
         async for chunk in chunks:
             if chunk.usage:
                 usage = usage_metadata(chunk.usage.prompt_tokens, chunk.usage.completion_tokens)
+            metadata = timings_of(chunk) or metadata
             if not chunk.choices:
                 continue
             delta = chunk.choices[0].delta
@@ -158,6 +161,7 @@ class LlamaCpp(BaseLlm):
         yield LlmResponse(
             content=types.Content(role="model", parts=thought_parts(reasoning) + answer),
             usage_metadata=usage,
+            custom_metadata=metadata,
             partial=False,
             turn_complete=True,
         )
@@ -165,6 +169,11 @@ class LlamaCpp(BaseLlm):
 
 def extra(model: Any, key: str) -> str:
     return (model.model_extra or {}).get(key) or ""
+
+
+def timings_of(model: Any) -> dict[str, Any] | None:
+    timings = (model.model_extra or {}).get("timings")
+    return {"timings": timings} if timings else None
 
 
 def requires_tool_call(llm_request: LlmRequest) -> bool:
