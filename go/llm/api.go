@@ -87,12 +87,12 @@ func Open() (*LlamaCpp, error) {
 }
 
 func (l *LlamaCpp) Generate(ctx context.Context, req Request) (*Response, error) {
-	adkReq, err := req.adk()
+	adkReq, err := req.asADKRequest()
 	if err != nil {
 		return nil, err
 	}
 	var res *Response
-	for resp, err := range l.with(req).GenerateContent(ctx, adkReq, false) {
+	for resp, err := range l.configuredFor(req).GenerateContent(ctx, adkReq, false) {
 		if err != nil {
 			return nil, err
 		}
@@ -103,12 +103,12 @@ func (l *LlamaCpp) Generate(ctx context.Context, req Request) (*Response, error)
 
 func (l *LlamaCpp) Stream(ctx context.Context, req Request) iter.Seq2[Event, error] {
 	return func(yield func(Event, error) bool) {
-		adkReq, err := req.adk()
+		adkReq, err := req.asADKRequest()
 		if err != nil {
 			yield(nil, err)
 			return
 		}
-		for resp, err := range l.with(req).GenerateContent(ctx, adkReq, true) {
+		for resp, err := range l.configuredFor(req).GenerateContent(ctx, adkReq, true) {
 			if err != nil {
 				yield(nil, err)
 				return
@@ -130,7 +130,7 @@ func (l *LlamaCpp) Stream(ctx context.Context, req Request) iter.Seq2[Event, err
 	}
 }
 
-func (l *LlamaCpp) with(req Request) *LlamaCpp {
+func (l *LlamaCpp) configuredFor(req Request) *LlamaCpp {
 	client := *l
 	if req.Model != "" {
 		client.modelName = req.Model
@@ -141,7 +141,7 @@ func (l *LlamaCpp) with(req Request) *LlamaCpp {
 	return &client
 }
 
-func (r Request) adk() (*adkmodel.LLMRequest, error) {
+func (r Request) asADKRequest() (*adkmodel.LLMRequest, error) {
 	parts := []*genai.Part{{Text: r.Prompt}}
 	for _, image := range r.Images {
 		parts = append(parts, &genai.Part{InlineData: &genai.Blob{MIMEType: image.MIME, Data: image.Data}})

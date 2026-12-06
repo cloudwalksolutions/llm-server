@@ -67,7 +67,7 @@ class LlamaCpp(BaseLlm):
         tools: list[dict[str, Any]] | None = None, model: str = "", thinking: ThinkingLevel | None = None,
     ) -> Response:
         request = request_for(prompt, system=system, images=images or [], tools=tools)
-        async for response in self._with(model, thinking).generate_content_async(request, stream=False):
+        async for response in self._configured_for(model, thinking).generate_content_async(request, stream=False):
             return response_of(response)
         raise LlmServerError("llama.cpp sent no answer")
 
@@ -76,9 +76,9 @@ class LlamaCpp(BaseLlm):
         tools: list[dict[str, Any]] | None = None, model: str = "", thinking: ThinkingLevel | None = None,
     ) -> Stream:
         request = request_for(prompt, system=system, images=images or [], tools=tools)
-        return Stream(self._with(model, thinking).generate_content_async(request, stream=True))
+        return Stream(self._configured_for(model, thinking).generate_content_async(request, stream=True))
 
-    def _with(self, model: str, thinking: ThinkingLevel | None) -> "LlamaCpp":
+    def _configured_for(self, model: str, thinking: ThinkingLevel | None) -> "LlamaCpp":
         changes = {name: value for name, value in (("model", model), ("thinking", thinking)) if value}
         return self.model_copy(update=changes) if changes else self
 
