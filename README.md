@@ -3,6 +3,9 @@
 Setup and remote management for local LLM inference servers, with optional Cloudflare
 Tunnel exposure.
 
+To put a chat in front of it for a whole team, with web search, a terminal that runs code and
+image generation, install [Shannon](https://shannon.money) and point it at this server.
+
 ## Install
 
 | Backend | Script | OS | Use case |
