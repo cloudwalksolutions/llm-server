@@ -1,7 +1,10 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"strconv"
 
 	"github.com/spf13/cobra"
@@ -14,16 +17,16 @@ func healthCmd() *cobra.Command {
 		Example: "  cllm health",
 		Args:    cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
-			client, err := clientFor(c)
+			client, host, err := clientFor(c)
 			if err != nil {
 				return err
 			}
-			if err := client.Health(c.Context()); err != nil {
-				return classified(err, client.BaseURL)
+			if err := routerAnswers(c.Context(), host); err != nil {
+				return classified(err, host)
 			}
 			models, err := client.Models(c.Context())
 			if err != nil {
-				return classified(err, client.BaseURL)
+				return classified(err, host)
 			}
 			if asJSON, _ := c.Flags().GetBool("json"); asJSON {
 				return json.NewEncoder(c.OutOrStdout()).Encode(map[string]any{"router": "ok", "key": "ok", "models": len(models)})
@@ -37,4 +40,20 @@ func healthCmd() *cobra.Command {
 	}
 	health.Flags().Bool("json", false, "print the checks as one JSON object")
 	return health
+}
+
+func routerAnswers(ctx context.Context, base string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/health", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("the router answered %d to /health", resp.StatusCode)
+	}
+	return nil
 }

@@ -62,9 +62,13 @@ became 2816 tokens.
 - `tests/test-verify-detects-drift.sh` — asserts `make verify` actually goes red on drift
 - `tests/fixtures/agent-session.json` — the recorded session `bench-agent` replays
 - `tests/fixtures/make-long-session.sh` — generates a long-context session at any depth; never committed
-- `go/llm` and `python/cloudwalk_llm` — the ADK client packages apps import; released as
-  `go/vX.Y.Z` + `python/vX.Y.Z` tags on one commit. Keep the two behaviourally identical: a
-  behaviour added to one gets the same test in the other
+- `go/llm` and `python/cloudwalk_llm` — the ADK client packages apps import, on the official
+  OpenAI SDKs; released as `go/vX.Y.Z` + `python/vX.Y.Z` tags on one commit. Keep the two
+  behaviourally identical: a behaviour added to one gets the same test in the other
+- `go/cmd` — `cllm`, the client package as a binary and nothing more: every command is a few
+  lines of cobra over `go/llm`, so a capability `cllm` needs goes into both client packages
+  first, with its tests there. The CLI has no suite of its own and is outside the coverage
+  gate: the SDK's tests and `make go-integration` are the proof, the skill is the manual
 - `.env` — `LLM_HOST`, `LLAMA_API_KEY`, `SSH_PASS` or `SSH_KEY`, and the SSH target
   `LLM_SSH_HOST`/`LLM_SSH_USER`/`LLM_SSH_JUMP` (gitignored). This repo is public: no
   address, user or host name belongs in a committed file, commit message or PR

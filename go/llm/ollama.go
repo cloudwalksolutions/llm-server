@@ -76,14 +76,14 @@ func (o *Ollama) GenerateContent(ctx context.Context, req *adkmodel.LLMRequest, 
 	return func(yield func(*adkmodel.LLMResponse, error) bool) {
 		ollamaReq := ollamaChatRequest{
 			Model:    o.modelName,
-			Messages: toOllamaMessages(withSystemInstruction(ConvertToChatMessages(req.Contents), req)),
+			Messages: toOllamaMessages(req),
 			Stream:   stream,
 			Think:    o.think(),
 			Options:  o.options(),
 		}
 
 		if req.Config != nil && len(req.Config.Tools) > 0 {
-			ollamaReq.Tools = ConvertTools(req.Config.Tools)
+			ollamaReq.Tools = toOllamaTools(req.Config.Tools)
 		}
 
 		jsonBody, err := json.Marshal(ollamaReq)
@@ -219,7 +219,30 @@ type ollamaChatRequest struct {
 	Stream   bool            `json:"stream"`
 	Think    any             `json:"think"`
 	Options  *ollamaOptions  `json:"options,omitempty"`
-	Tools    []OpenAITool    `json:"tools,omitempty"`
+	Tools    []ollamaTool    `json:"tools,omitempty"`
+}
+
+type ollamaTool struct {
+	Type     string         `json:"type"`
+	Function ollamaFunction `json:"function"`
+}
+
+type ollamaFunction struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description,omitempty"`
+	Parameters  map[string]any `json:"parameters"`
+}
+
+func toOllamaTools(tools []*genai.Tool) []ollamaTool {
+	var converted []ollamaTool
+	for _, tool := range tools {
+		for _, fn := range tool.FunctionDeclarations {
+			converted = append(converted, ollamaTool{Type: "function", Function: ollamaFunction{
+				Name: fn.Name, Description: fn.Description, Parameters: convertSchema(fn.Parameters),
+			}})
+		}
+	}
+	return converted
 }
 
 type ollamaOptions struct {
@@ -244,18 +267,35 @@ type ollamaReqFunction struct {
 	Arguments map[string]any `json:"arguments"`
 }
 
-func toOllamaMessages(messages []ChatMessage) []ollamaMessage {
-	converted := make([]ollamaMessage, 0, len(messages))
-	for _, message := range messages {
-		ollamaMsg := ollamaMessage{Role: message.Role, Content: message.Content}
-		for _, call := range message.ToolCalls {
-			var arguments map[string]any
-			_ = json.Unmarshal([]byte(call.Function.Arguments), &arguments)
-			ollamaMsg.ToolCalls = append(ollamaMsg.ToolCalls, ollamaReqToolCall{
-				Function: ollamaReqFunction{Name: call.Function.Name, Arguments: arguments},
-			})
+func toOllamaMessages(req *adkmodel.LLMRequest) []ollamaMessage {
+	var converted []ollamaMessage
+	if req.Config != nil && req.Config.SystemInstruction != nil {
+		if system := ExtractText(req.Config.SystemInstruction); system != "" {
+			converted = append(converted, ollamaMessage{Role: "system", Content: system})
 		}
-		converted = append(converted, ollamaMsg)
+	}
+	for _, content := range req.Contents {
+		role := content.Role
+		if role == "model" {
+			role = "assistant"
+		}
+		for _, part := range content.Parts {
+			if part.FunctionCall != nil {
+				arguments := part.FunctionCall.Args
+				if arguments == nil {
+					arguments = map[string]any{}
+				}
+				converted = append(converted, ollamaMessage{Role: "assistant", ToolCalls: []ollamaReqToolCall{
+					{Function: ollamaReqFunction{Name: part.FunctionCall.Name, Arguments: arguments}},
+				}})
+			}
+			if part.FunctionResponse != nil {
+				converted = append(converted, ollamaMessage{Role: "tool", Content: marshalArgs(part.FunctionResponse.Response)})
+			}
+		}
+		if text := ExtractText(content); text != "" {
+			converted = append(converted, ollamaMessage{Role: role, Content: text})
+		}
 	}
 	return converted
 }

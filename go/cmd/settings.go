@@ -2,72 +2,25 @@ package cmd
 
 import (
 	"errors"
-	"net/http"
-	"os"
-	"strings"
 
 	"github.com/spf13/cobra"
 
-	"github.com/cloudwalksolutions/llm-server/go/internal/config"
-	"github.com/cloudwalksolutions/llm-server/go/internal/openai"
+	"github.com/cloudwalksolutions/llm-server/go/llm"
 )
 
-type setting struct {
-	value  string
-	source string
-}
-
-func resolved(flag, env, file string) setting {
-	switch {
-	case flag != "":
-		return setting{flag, "flag"}
-	case env != "":
-		return setting{env, "env"}
-	case file != "":
-		return setting{file, "file"}
-	}
-	return setting{}
-}
-
-type settings struct {
-	host setting
-	key  setting
-}
-
-func settingsFor(c *cobra.Command) (settings, error) {
-	saved, err := config.Open()
+func clientFor(c *cobra.Command) (*llm.LlamaCpp, string, error) {
+	cfg, err := llm.DefaultConfig()
 	if err != nil {
-		return settings{}, err
+		return nil, "", err
 	}
-	host, _ := c.Flags().GetString("host")
-	return settings{
-		host: resolved(host, os.Getenv("LLM_HOST"), saved.Host),
-		key:  resolved("", os.Getenv("LLAMA_API_KEY"), saved.Key),
-	}, nil
-}
-
-func clientFor(c *cobra.Command) (*openai.Client, error) {
-	s, err := settingsFor(c)
-	if err != nil {
-		return nil, err
+	if host, _ := c.Flags().GetString("host"); host != "" {
+		cfg.BaseURL = llm.HostURL(host)
 	}
-	base, err := s.baseURL()
-	if err != nil {
-		return nil, err
+	if cfg.BaseURL == "" {
+		return nil, "", usage(errors.New("no server configured: pass --host, set LLM_HOST, or put host in ~/.config/cllm/config.yaml"))
 	}
-	return &openai.Client{BaseURL: base, Key: s.key.value, HTTP: http.DefaultClient}, nil
-}
-
-func (s settings) baseURL() (string, error) {
-	if s.host.value == "" {
-		return "", usage(errors.New("no server configured: pass --host, set LLM_HOST, or run `cllm config set host <host>`"))
-	}
-	return withScheme(s.host.value), nil
-}
-
-func withScheme(host string) string {
-	if strings.Contains(host, "://") {
-		return strings.TrimRight(host, "/")
-	}
-	return "https://" + host
+	retries, _ := c.Flags().GetInt("retries")
+	cfg.MaxRetries = &retries
+	cfg.Timeout, _ = c.Flags().GetDuration("timeout")
+	return llm.NewLlamaCpp(cfg), cfg.BaseURL, nil
 }

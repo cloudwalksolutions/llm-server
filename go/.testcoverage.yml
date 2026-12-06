@@ -3,4 +3,4 @@ threshold:
   total: 100
 exclude:
   paths:
-    - cmd/cllm/main.go
+    - ^cmd/

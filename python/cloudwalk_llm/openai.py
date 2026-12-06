@@ -1,8 +1,11 @@
+import base64
 import json
 from typing import Any
 
 from google.adk.models.llm_request import LlmRequest
 from google.genai import types
+
+from cloudwalk_llm.errors import LlmServerError
 
 PLAIN_SPACES = str.maketrans({" ": " ", " ": " "})
 
@@ -60,9 +63,23 @@ def to_chat_messages(contents: list[types.Content]) -> list[dict[str, Any]]:
                     "content": json.dumps(part.function_response.response or {}),
                 })
         text = extract_text(content)
-        if text:
+        if not text:
+            continue
+        shown = pictures(content)
+        if shown and role == "user":
+            messages.append({"role": role, "content": [{"type": "text", "text": text}, *shown]})
+        else:
             messages.append({"role": role, "content": text})
     return messages
+
+
+def pictures(content: types.Content) -> list[dict[str, Any]]:
+    return [
+        {"type": "image_url", "image_url": {
+            "url": f"data:{part.inline_data.mime_type};base64,{base64.b64encode(part.inline_data.data).decode()}",
+        }}
+        for part in content.parts or [] if part.inline_data and part.inline_data.data
+    ]
 
 
 def system_text(instruction) -> str:
@@ -99,7 +116,8 @@ def convert_tools(tools: list[types.Tool]) -> list[dict[str, Any]]:
     converted = []
     for tool in tools:
         for declaration in tool.function_declarations or []:
-            function: dict[str, Any] = {"name": declaration.name, "parameters": convert_schema(declaration.parameters)}
+            parameters = declaration.parameters_json_schema or convert_schema(declaration.parameters)
+            function: dict[str, Any] = {"name": declaration.name, "parameters": parameters}
             if declaration.description:
                 function["description"] = declaration.description
             converted.append({"type": "function", "function": function})
@@ -110,7 +128,7 @@ def tool_call_part(call_id: str | None, name: str, arguments: str) -> types.Part
     try:
         args = json.loads(arguments) if arguments else {}
     except json.JSONDecodeError:
-        args = {}
+        raise LlmServerError(f"llama.cpp called {name} with arguments that are not JSON: {arguments}") from None
     return types.Part(function_call=types.FunctionCall(id=call_id, name=name, args=args))
 
 
