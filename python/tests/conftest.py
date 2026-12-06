@@ -28,6 +28,7 @@ class FakeServer:
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.hits += 1
         self.headers = request.headers
+        self.path = request.url.path
         if request.content:
             self.captured = json.loads(request.content)
         return self._respond(request)

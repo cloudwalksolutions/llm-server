@@ -107,6 +107,15 @@ class LlamaCpp(BaseLlm):
                 except (json.JSONDecodeError, httpx.HTTPError) as error:
                     raise LlmServerError(f"llama.cpp stream failed: {error}") from None
 
+    async def models(self) -> list[str]:
+        async with asyncio.timeout(self.timeout):
+            async with self.client() as client:
+                try:
+                    page = await client.models.list(extra_headers=self.headers())
+                except openai.APIStatusError as error:
+                    raise LlmServerError.from_status("llama.cpp", error.status_code, error.response.text) from None
+        return [model.id for model in page.data]
+
     def _complete(self, completion: openai.types.chat.ChatCompletion, forced: bool) -> LlmResponse:
         if not completion.choices:
             raise LlmServerError("llama.cpp returned no choices")

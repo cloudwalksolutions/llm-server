@@ -350,6 +350,28 @@ class TestWithThinkingDisabled:
         ]
 
 
+class TestModels:
+    async def test_lists_the_models_the_server_routes_in_the_servers_order(self, server):
+        server.json({"object": "list", "data": [
+            {"id": "qwen", "object": "model", "owned_by": "llama-server"},
+            {"id": "gpt-oss", "object": "model", "owned_by": "llama-server"},
+        ]})
+
+        ids = await llamacpp(server, api_key="sk-test").models()
+
+        assert ids == ["qwen", "gpt-oss"]
+        assert server.path == "/v1/models"
+        assert server.headers["Authorization"] == "Bearer sk-test"
+
+    async def test_surfaces_a_refused_key_as_a_status_error(self, server):
+        server.status(401)
+
+        with pytest.raises(LlmServerError) as raised:
+            await llamacpp(server, retries=0).models()
+
+        assert raised.value.status == 401
+
+
 class TestCapabilities:
     def test_does_not_claim_output_schema_with_tools(self, server):
         assert llamacpp(server).capabilities.output_schema_and_tools is False

@@ -583,6 +583,47 @@ var _ = Describe("LlamaCpp", func() {
 		})
 	})
 
+	Context("Models", func() {
+		var models http.HandlerFunc
+
+		BeforeEach(func() {
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				models(w, r)
+			}))
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, APIKey: "sk-test", MaxRetries: new(0)})
+		})
+
+		It("lists the models the server routes, in the server's order", func() {
+			var header, path string
+			models = func(w http.ResponseWriter, r *http.Request) {
+				header, path = r.Header.Get("Authorization"), r.URL.Path
+				writeJSON(w, map[string]any{"object": "list", "data": []any{
+					map[string]any{"id": "qwen", "object": "model", "owned_by": "llama-server"},
+					map[string]any{"id": "gpt-oss", "object": "model", "owned_by": "llama-server"},
+				}})
+			}
+
+			ids, err := model.Models(context.Background())
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(ids).To(Equal([]string{"qwen", "gpt-oss"}))
+			Expect(path).To(Equal("/v1/models"))
+			Expect(header).To(Equal("Bearer sk-test"))
+		})
+
+		It("surfaces a refused key as a status error", func() {
+			models = func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusUnauthorized)
+			}
+
+			_, err := model.Models(context.Background())
+
+			status, ok := errors.AsType[*llm.StatusError](err)
+			Expect(ok).To(BeTrue(), err.Error())
+			Expect(status.Status).To(Equal(401))
+		})
+	})
+
 	Context("IsAvailable", func() {
 		var models http.HandlerFunc
 

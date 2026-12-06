@@ -326,7 +326,19 @@ func finalStreamResponse(reasoning string, answer []*genai.Part, usage *genai.Ge
 	}
 }
 
+func (l *LlamaCpp) Models(ctx context.Context) ([]string, error) {
+	page, err := l.client.Models.List(ctx)
+	if err != nil {
+		return nil, failed("request", err)
+	}
+	ids := make([]string, 0, len(page.Data))
+	for _, model := range page.Data {
+		ids = append(ids, model.ID)
+	}
+	return ids, nil
+}
+
 func (l *LlamaCpp) IsAvailable(ctx context.Context) bool {
-	_, err := l.client.Models.List(ctx)
+	_, err := l.Models(ctx)
 	return err == nil
 }
