@@ -119,16 +119,18 @@ assert_progress_before_the_first_token() {
 }
 
 assert_progress_keeps_coming_through_a_long_prompt() {
-    local model="$1" port="$2" key="$3" body out reports
+    local model="$1" port="$2" key="$3" body out reports count last
     body=$(jq -nc --arg m "$model" --arg nonce "$RANDOM$RANDOM" '{
         model: $m, stream: true, max_tokens: 8,
         messages: [{role: "user", content: ($nonce + " " + ("lorem ipsum dolor sit amet " * 3000) + "\nReply with OK.")}]}')
     out=$(printf '%s' "$body" | remote_exec "curl -s --max-time 300 -H 'Authorization: Bearer $key' \
         -H 'Content-Type: application/json' --data-binary @- \
         http://127.0.0.1:$port/v1/chat/completions" 2>/dev/null || echo "")
-    reports=$(grep '^data: ' <<<"$out" | sed 's/^data: //' | jq -c 'select(has("prompt_progress")) | .prompt_progress' 2>/dev/null)
-    if (($(grep -c . <<<"$reports") >= 3)); then
-        ok "a long prompt reports progress $(grep -c . <<<"$reports") times before its first token, the last being $(tail -1 <<<"$reports")"
+    reports=$(grep '^data: ' <<<"$out" | sed 's/^data: //' | grep -v '^\[DONE\]$' | jq -sc 'map(select(has("prompt_progress")) | .prompt_progress)' 2>/dev/null)
+    count=$(jq 'length' <<<"${reports:-[]}")
+    last=$(jq -c '.[-1]' <<<"${reports:-[]}")
+    if ((count >= 3)); then
+        ok "a long prompt reports progress $count times before its first token, the last being $last"
     else
         bad "a long prompt went quiet while it was read: progress reports were [${reports:0:300}], the stream began [${out:0:200}]"
     fi
