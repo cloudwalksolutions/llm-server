@@ -517,7 +517,7 @@ check_comfyui_mcp_draws_a_comic() {
         now=$(date +%s)
         ok "MCP comic is a PNG, drawn in $((now - start))s"
         assert_router_model_sees "MCP comic letters its dialogue" "$file" \
-            "Record the first word ALICE says in this comic." 'HELLO'
+            "In this comic a speaker's name is followed by what they say. Record the first word of what is said, after the name and never the name." 'HELLO'
     else
         preview=$(head -c 200 <<<"$result")
         bad "MCP comic is not a PNG: $preview"
