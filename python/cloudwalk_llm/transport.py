@@ -58,4 +58,4 @@ async def raise_for_status(response: httpx.Response, server: str):
     if response.status_code == 200:
         return
     body = (await response.aread()).decode(errors="replace")
-    raise LlmServerError(f"{server} returned status {response.status_code}: {body}")
+    raise LlmServerError.from_status(server, response.status_code, body)

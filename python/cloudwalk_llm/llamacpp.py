@@ -103,7 +103,7 @@ class LlamaCpp(BaseLlm):
                     else:
                         yield self._complete(completion, forced)
                 except openai.APIStatusError as error:
-                    raise LlmServerError(f"llama.cpp returned status {error.status_code}: {error.response.text}") from None
+                    raise LlmServerError.from_status("llama.cpp", error.status_code, error.response.text) from None
                 except (json.JSONDecodeError, httpx.HTTPError) as error:
                     raise LlmServerError(f"llama.cpp stream failed: {error}") from None
 

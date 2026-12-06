@@ -212,7 +212,7 @@ func (l *LlamaCpp) streamed(ctx context.Context, params openai.ChatCompletionNew
 func failed(what string, err error) error {
 	if apiErr, ok := errors.AsType[*openai.Error](err); ok {
 		body, _ := io.ReadAll(apiErr.Response.Body)
-		return fmt.Errorf("llama.cpp returned status %d: %s", apiErr.StatusCode, body)
+		return &StatusError{Status: apiErr.StatusCode, Body: string(body)}
 	}
 	return fmt.Errorf("llama.cpp %s failed: %w", what, err)
 }

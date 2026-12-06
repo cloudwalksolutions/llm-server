@@ -3,6 +3,7 @@ package llm_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -51,6 +52,21 @@ var _ = Describe("LlamaCpp", func() {
 		It("surfaces the error for streaming requests", func() {
 			_, err := generate(model, "Hello", true)
 			Expect(err).To(MatchError(ContainSubstring("status 500")))
+		})
+
+		It("lets the caller tell the status and the server's words apart", func() {
+			server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = fmt.Fprint(w, "no key, no answer")
+			})
+
+			_, err := generate(model, "Hello", true)
+
+			status, ok := errors.AsType[*llm.StatusError](err)
+			Expect(ok).To(BeTrue(), err.Error())
+			Expect(status.Status).To(Equal(401))
+			Expect(status.Body).To(Equal("no key, no answer"))
+			Expect(err).To(MatchError("llama.cpp returned status 401: no key, no answer"))
 		})
 
 		It("surfaces a base URL it cannot request as an error", func() {

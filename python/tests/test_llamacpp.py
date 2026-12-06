@@ -44,6 +44,16 @@ class TestWhenTheServerReturnsAnError:
         with pytest.raises(LlmServerError, match="status 500"):
             await generate(llamacpp(server, retries=0), "Hello", stream)
 
+    async def test_lets_the_caller_tell_the_status_and_the_servers_words_apart(self, server):
+        server.respond_with(lambda request: httpx.Response(401, text="no key, no answer"))
+
+        with pytest.raises(LlmServerError) as raised:
+            await generate(llamacpp(server, retries=0), "Hello", stream=True)
+
+        assert raised.value.status == 401
+        assert raised.value.body == "no key, no answer"
+        assert str(raised.value) == "llama.cpp returned status 401: no key, no answer"
+
     async def test_an_empty_choice_list_is_an_error(self, server):
         server.json({"choices": []})
 
