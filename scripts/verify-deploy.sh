@@ -118,6 +118,22 @@ assert_progress_before_the_first_token() {
     fi
 }
 
+assert_progress_keeps_coming_through_a_long_prompt() {
+    local model="$1" port="$2" key="$3" body out reports
+    body=$(jq -nc --arg m "$model" --arg nonce "$RANDOM$RANDOM" '{
+        model: $m, stream: true, max_tokens: 8,
+        messages: [{role: "user", content: ($nonce + " " + ("lorem ipsum dolor sit amet " * 3000) + "\nReply with OK.")}]}')
+    out=$(printf '%s' "$body" | remote_exec "curl -s --max-time 300 -H 'Authorization: Bearer $key' \
+        -H 'Content-Type: application/json' --data-binary @- \
+        http://127.0.0.1:$port/v1/chat/completions" 2>/dev/null || echo "")
+    reports=$(grep '^data: ' <<<"$out" | sed 's/^data: //' | jq -c 'select(has("prompt_progress")) | .prompt_progress' 2>/dev/null)
+    if (($(grep -c . <<<"$reports") >= 3)); then
+        ok "a long prompt reports progress $(grep -c . <<<"$reports") times before its first token, the last being $(tail -1 <<<"$reports")"
+    else
+        bad "a long prompt went quiet while it was read: progress reports were [${reports:0:300}], the stream began [${out:0:200}]"
+    fi
+}
+
 # Only a working vision path can name the word in the picture, and it has to do
 # so through a tool call, the shape a client uses.
 assert_image_seen() {
@@ -725,6 +741,7 @@ done
 if load_instance "$ROUTER_DEFAULT"; then
     key=$(remote_conf_value "$INSTANCES_DIR/$ROUTER_DEFAULT.conf" LLAMA_API_KEY)
     assert_progress_before_the_first_token "a streamed chat through the router" "$ROUTER_DEFAULT" 8080 "$key"
+    assert_progress_keeps_coming_through_a_long_prompt "$ROUTER_DEFAULT" 8080 "$key"
 fi
 
 echo ""
