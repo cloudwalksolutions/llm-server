@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,10 +10,24 @@ import (
 )
 
 const (
-	exitUsage  = 2
-	exitAuth   = 4
-	exitServer = 5
+	exitUsage   = 2
+	exitNoModel = 3
+	exitAuth    = 4
+	exitServer  = 5
 )
+
+func refusedModel(err error) bool {
+	status, ok := errors.AsType[*openai.StatusError](err)
+	if !ok || status.Status != http.StatusNotFound {
+		return false
+	}
+	var body struct {
+		Error struct {
+			Param string `json:"param"`
+		} `json:"error"`
+	}
+	return json.Unmarshal(status.Body, &body) == nil && body.Error.Param == "model"
+}
 
 type exitError struct {
 	code int
