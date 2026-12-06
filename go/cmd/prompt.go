@@ -23,7 +23,7 @@ func prompt(c *cobra.Command, args []string, stdin io.Reader) error {
 	if err != nil {
 		return err
 	}
-	client, host, err := clientFor(c)
+	client, cfg, err := clientFor(c)
 	if err != nil {
 		return err
 	}
@@ -42,7 +42,7 @@ func prompt(c *cobra.Command, args []string, stdin io.Reader) error {
 		return noSuchModel(c, client, req.Model)
 	}
 	if err != nil {
-		return classified(err, host)
+		return classified(err, cfg.BaseURL)
 	}
 
 	switch {
