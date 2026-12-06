@@ -101,6 +101,23 @@ assert_streamed_tool_call() {
     fi
 }
 
+assert_progress_before_the_first_token() {
+    local label="$1" model="$2" port="$3" key="$4" extra="${5:-{\}}" body quoted_body out first
+    body=$(jq -nc --arg m "$model" --argjson extra "$extra" '{
+        model: $m, stream: true, max_tokens: 8,
+        messages: [{role: "user", content: "Say hi."}]} + $extra')
+    quoted_body=$(_shq "$body")
+    out=$(remote_exec "curl -s --max-time 120 -H 'Authorization: Bearer $key' \
+        -H 'Content-Type: application/json' -d $quoted_body \
+        http://127.0.0.1:$port/v1/chat/completions" 2>/dev/null || echo "")
+    first=$(grep -m1 '^data: ' <<<"$out" | sed 's/^data: //')
+    if jq -e 'has("prompt_progress")' <<<"$first" >/dev/null 2>&1; then
+        ok "$label: the first frame reports prompt progress, before any token"
+    else
+        bad "$label: a client hears nothing until the first token; the first frame was [${first:0:300}]"
+    fi
+}
+
 # Only a working vision path can name the word in the picture, and it has to do
 # so through a tool call, the shape a client uses.
 assert_image_seen() {
@@ -693,6 +710,7 @@ for name in "${INSTANCE_NAMES[@]}"; do
     if jq -e '.chat_template_caps.supports_preserve_reasoning == true' <<<"$props" >/dev/null 2>&1; then
         assert_replays_reasoning "$INST_PORT" "$key"
     fi
+    assert_progress_before_the_first_token "asked for progress" "$name" "$INST_PORT" "$key" '{"return_progress": true}'
     echo ""
 done
 
@@ -704,6 +722,10 @@ for name in "${INSTANCE_NAMES[@]}"; do
     backend=$(jq -r --arg n "$name" '.[$n] // "missing"' <<<"$router" 2>/dev/null || echo missing)
     assert_eq "$name -> backend" "$backend" "127.0.0.1:$INST_PORT"
 done
+if load_instance "$ROUTER_DEFAULT"; then
+    key=$(remote_conf_value "$INSTANCES_DIR/$ROUTER_DEFAULT.conf" LLAMA_API_KEY)
+    assert_progress_before_the_first_token "a streamed chat through the router" "$ROUTER_DEFAULT" 8080 "$key"
+fi
 
 echo ""
 echo "─────────────────────────────────────────"
