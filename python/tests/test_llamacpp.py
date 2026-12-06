@@ -1,7 +1,9 @@
 import asyncio
+import base64
 
 import httpx
 import pytest
+from google.adk.models.llm_request import LlmRequest
 from google.genai import types
 
 from cloudwalk_llm import LlamaCpp, LlmServerError, ThinkingLevel, extract_text
@@ -130,6 +132,21 @@ class TestWithASuccessfulResponse:
         [response] = await collect(llamacpp(server), user_request("Hello"), stream=False)
 
         assert response.custom_metadata is None
+
+    async def test_shows_the_model_a_picture_beside_the_words_as_a_data_url(self, server):
+        server.json(openai_response("A stop sign"))
+        picture = b"\x89PNG\x00"
+        request = LlmRequest(contents=[types.Content(role="user", parts=[
+            types.Part(text="what does the sign say"),
+            types.Part(inline_data=types.Blob(mime_type="image/png", data=picture)),
+        ])])
+
+        await collect(llamacpp(server), request, stream=False)
+
+        assert server.captured["messages"][0]["content"] == [
+            {"type": "text", "text": "what does the sign say"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(picture).decode()}},
+        ]
 
     async def test_prepends_system_instruction_to_messages(self, server):
         server.json(openai_response("Hi there"))

@@ -1,3 +1,4 @@
+import base64
 import json
 from typing import Any
 
@@ -60,9 +61,23 @@ def to_chat_messages(contents: list[types.Content]) -> list[dict[str, Any]]:
                     "content": json.dumps(part.function_response.response or {}),
                 })
         text = extract_text(content)
-        if text:
+        if not text:
+            continue
+        shown = pictures(content)
+        if shown and role == "user":
+            messages.append({"role": role, "content": [{"type": "text", "text": text}, *shown]})
+        else:
             messages.append({"role": role, "content": text})
     return messages
+
+
+def pictures(content: types.Content) -> list[dict[str, Any]]:
+    return [
+        {"type": "image_url", "image_url": {
+            "url": f"data:{part.inline_data.mime_type};base64,{base64.b64encode(part.inline_data.data).decode()}",
+        }}
+        for part in content.parts or [] if part.inline_data and part.inline_data.data
+    ]
 
 
 def system_text(instruction) -> str:

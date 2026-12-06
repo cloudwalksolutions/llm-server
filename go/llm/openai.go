@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -63,13 +64,29 @@ func ConvertToChatMessages(contents []*genai.Content) []openai.ChatCompletionMes
 		if text == "" {
 			continue
 		}
-		if content.Role == "model" {
+		shown := pictures(content)
+		switch {
+		case content.Role == "model":
 			messages = append(messages, openai.AssistantMessage(text))
-		} else {
+		case len(shown) > 0:
+			messages = append(messages, openai.UserMessage(append([]openai.ChatCompletionContentPartUnionParam{openai.TextContentPart(text)}, shown...)))
+		default:
 			messages = append(messages, openai.UserMessage(text))
 		}
 	}
 	return messages
+}
+
+func pictures(content *genai.Content) []openai.ChatCompletionContentPartUnionParam {
+	var parts []openai.ChatCompletionContentPartUnionParam
+	for _, part := range content.Parts {
+		if part.InlineData == nil {
+			continue
+		}
+		url := "data:" + part.InlineData.MIMEType + ";base64," + base64.StdEncoding.EncodeToString(part.InlineData.Data)
+		parts = append(parts, openai.ImageContentPart(openai.ChatCompletionContentPartImageImageURLParam{URL: url}))
+	}
+	return parts
 }
 
 func toolCallMessage(call *genai.FunctionCall, reasoning string) openai.ChatCompletionMessageParamUnion {

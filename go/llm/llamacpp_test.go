@@ -2,6 +2,7 @@ package llm_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"github.com/cloudwalksolutions/llm-server/go/llm"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	adkmodel "google.golang.org/adk/v2/model"
 	"google.golang.org/genai"
 )
 
@@ -159,6 +161,23 @@ var _ = Describe("LlamaCpp", func() {
 
 			Expect(err).NotTo(HaveOccurred())
 			Expect(responses[0].CustomMetadata).To(BeNil())
+		})
+
+		It("shows the model a picture beside the words, as a data URL", func() {
+			picture := []byte{0x89, 'P', 'N', 'G', 0}
+			req := &adkmodel.LLMRequest{Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{
+				{Text: "what does the sign say"},
+				{InlineData: &genai.Blob{MIMEType: "image/png", Data: picture}},
+			}}}}
+
+			_, err := collectText(model, req, false)
+
+			Expect(err).NotTo(HaveOccurred())
+			message := captured["messages"].([]any)[0].(map[string]any)
+			Expect(message["content"]).To(Equal([]any{
+				map[string]any{"type": "text", "text": "what does the sign say"},
+				map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64," + base64.StdEncoding.EncodeToString(picture)}},
+			}))
 		})
 
 		It("prepends system instruction to messages", func() {
