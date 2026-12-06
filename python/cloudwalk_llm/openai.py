@@ -114,7 +114,8 @@ def convert_tools(tools: list[types.Tool]) -> list[dict[str, Any]]:
     converted = []
     for tool in tools:
         for declaration in tool.function_declarations or []:
-            function: dict[str, Any] = {"name": declaration.name, "parameters": convert_schema(declaration.parameters)}
+            parameters = declaration.parameters_json_schema or convert_schema(declaration.parameters)
+            function: dict[str, Any] = {"name": declaration.name, "parameters": parameters}
             if declaration.description:
                 function["description"] = declaration.description
             converted.append({"type": "function", "function": function})

@@ -35,7 +35,11 @@ func ConvertTools(tools []*genai.Tool) []openai.ChatCompletionToolUnionParam {
 	var result []openai.ChatCompletionToolUnionParam
 	for _, tool := range tools {
 		for _, fn := range tool.FunctionDeclarations {
-			function := shared.FunctionDefinitionParam{Name: fn.Name, Parameters: convertSchema(fn.Parameters)}
+			parameters := convertSchema(fn.Parameters)
+			if raw, ok := fn.ParametersJsonSchema.(map[string]any); ok {
+				parameters = raw
+			}
+			function := shared.FunctionDefinitionParam{Name: fn.Name, Parameters: parameters}
 			if fn.Description != "" {
 				function.Description = openai.String(fn.Description)
 			}

@@ -378,6 +378,26 @@ var _ = Describe("LlamaCpp", func() {
 			Expect(fn["name"]).To(Equal("get_weather"))
 		})
 
+		It("sends a declaration's raw JSON schema untouched, enums and all", func() {
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				capture(w, r)
+				writeOpenAIResponse(w, "No tools needed")
+			}))
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model"})
+			schema := map[string]any{"type": "object", "properties": map[string]any{"location": map[string]any{"type": "string", "enum": []any{"Chicago", "Paris"}}}, "required": []any{"location"}}
+			req := userRequest("What is the weather?")
+			req.Config = &genai.GenerateContentConfig{Tools: []*genai.Tool{{FunctionDeclarations: []*genai.FunctionDeclaration{{
+				Name: "get_weather", Description: "Weather now", ParametersJsonSchema: schema,
+			}}}}}
+
+			_, err := collectText(model, req, false)
+
+			Expect(err).NotTo(HaveOccurred())
+			fn := captured["tools"].([]any)[0].(map[string]any)["function"].(map[string]any)
+			Expect(fn["parameters"]).To(Equal(schema))
+			Expect(fn["description"]).To(Equal("Weather now"))
+		})
+
 		Context("when the request requires a tool call", func() {
 			It("constrains the reply to one call of a declared tool, since required alone lets the model talk first", func() {
 				server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

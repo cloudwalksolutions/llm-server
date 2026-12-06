@@ -236,6 +236,20 @@ class TestWithToolCalling:
         }}]
         assert "tool_choice" not in server.captured
 
+    async def test_sends_a_declarations_raw_json_schema_untouched_enums_and_all(self, server):
+        server.json(openai_response("No tools needed"))
+        schema = {"type": "object", "properties": {"location": {"type": "string", "enum": ["Chicago", "Paris"]}}, "required": ["location"]}
+        request = user_request("What is the weather?")
+        request.config.tools = [types.Tool(function_declarations=[types.FunctionDeclaration(
+            name="get_weather", description="Weather now", parameters_json_schema=schema,
+        )])]
+
+        await collect(llamacpp(server), request, stream=False)
+
+        function = server.captured["tools"][0]["function"]
+        assert function["parameters"] == schema
+        assert function["description"] == "Weather now"
+
     async def test_a_required_call_constrains_the_reply_to_one_call_of_a_declared_tool(self, server):
         server.json(openai_response(FORCED_CALL))
 
