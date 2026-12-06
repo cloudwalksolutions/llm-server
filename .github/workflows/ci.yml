@@ -72,7 +72,7 @@ jobs:
           cache-dependency-path: go/go.sum
       - run: make go-coverage
 
-  goreleaser:
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
