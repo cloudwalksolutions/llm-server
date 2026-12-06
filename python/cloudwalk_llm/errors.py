@@ -8,4 +8,13 @@ class LlmServerError(Exception):
 
     @classmethod
     def from_status(cls, server: str, status: int, body: str) -> "LlmServerError":
-        return cls(f"{server} returned status {status}: {body}", status=status, body=body)
+        kind = {401: AuthenticationError, 404: NotFoundError}.get(status, cls)
+        return kind(f"{server} returned status {status}: {body}", status=status, body=body)
+
+
+class AuthenticationError(LlmServerError):
+    """The server refused the key."""
+
+
+class NotFoundError(LlmServerError):
+    """The server has no such thing."""

@@ -12,6 +12,7 @@ from google.adk.models.llm_response import LlmResponse
 from google.genai import types
 from pydantic import Field
 
+from cloudwalk_llm.api import Image, Response, Stream, request_for, response_of
 from cloudwalk_llm.errors import LlmServerError
 from cloudwalk_llm.openai import (
     PLAIN_SPACES,
@@ -23,6 +24,7 @@ from cloudwalk_llm.openai import (
     usage_metadata,
     with_system_instruction,
 )
+from cloudwalk_llm.settings import Settings
 from cloudwalk_llm.thinking import ThinkingLevel, thinking_on
 
 FINISH_REASONS = {
@@ -52,6 +54,33 @@ class LlamaCpp(BaseLlm):
     @property
     def capabilities(self) -> LlmCapabilities:
         return LlmCapabilities(output_schema_and_tools=False)
+
+    @classmethod
+    def open(cls, model: str = "", **overrides: Any) -> "LlamaCpp":
+        settings = Settings.load()
+        if not settings.host.value:
+            raise ValueError("no server configured: set LLM_HOST or run `cllm config set host <host>`")
+        return cls(model=model, base_url=settings.base_url, api_key=settings.key.value, **overrides)
+
+    async def generate(
+        self, prompt: str, *, system: str = "", images: list[Image] | None = None,
+        tools: list[dict[str, Any]] | None = None, model: str = "", thinking: ThinkingLevel | None = None,
+    ) -> Response:
+        request = request_for(prompt, system=system, images=images or [], tools=tools)
+        async for response in self._with(model, thinking).generate_content_async(request, stream=False):
+            return response_of(response)
+        raise LlmServerError("llama.cpp sent no answer")
+
+    def stream(
+        self, prompt: str, *, system: str = "", images: list[Image] | None = None,
+        tools: list[dict[str, Any]] | None = None, model: str = "", thinking: ThinkingLevel | None = None,
+    ) -> Stream:
+        request = request_for(prompt, system=system, images=images or [], tools=tools)
+        return Stream(self._with(model, thinking).generate_content_async(request, stream=True))
+
+    def _with(self, model: str, thinking: ThinkingLevel | None) -> "LlamaCpp":
+        changes = {name: value for name, value in (("model", model), ("thinking", thinking)) if value}
+        return self.model_copy(update=changes) if changes else self
 
     def headers(self) -> dict[str, Any]:
         return {} if self.api_key else {"Authorization": openai.omit}
@@ -139,7 +168,7 @@ class LlamaCpp(BaseLlm):
         reasoning = ""
         usage = None
         metadata = None
-        finished = False
+        finished = None
         tool_calls = ToolCallAccumulator()
         async for chunk in chunks:
             if chunk.usage:
@@ -147,7 +176,7 @@ class LlamaCpp(BaseLlm):
             metadata = timings_of(chunk) or metadata
             if not chunk.choices:
                 continue
-            finished = finished or bool(chunk.choices[0].finish_reason)
+            finished = chunk.choices[0].finish_reason or finished
             delta = chunk.choices[0].delta
             tool_calls.add([call.model_dump() for call in delta.tool_calls or []])
             if thought := extra(delta, "reasoning_content"):
@@ -166,6 +195,7 @@ class LlamaCpp(BaseLlm):
             content=types.Content(role="model", parts=thought_parts(reasoning) + answer),
             usage_metadata=usage,
             custom_metadata=metadata,
+            finish_reason=FINISH_REASONS.get(finished),
             partial=False,
             turn_complete=True,
         )

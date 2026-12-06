@@ -17,16 +17,16 @@ func healthCmd() *cobra.Command {
 		Example: "  cllm health",
 		Args:    cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
-			client, base, err := modelFor(c, "", "")
+			client, host, err := clientFor(c)
 			if err != nil {
 				return err
 			}
-			if err := routerAnswers(c.Context(), base); err != nil {
-				return classified(err, base)
+			if err := routerAnswers(c.Context(), host); err != nil {
+				return classified(err, host)
 			}
 			models, err := client.Models(c.Context())
 			if err != nil {
-				return classified(err, base)
+				return classified(err, host)
 			}
 			if asJSON, _ := c.Flags().GetBool("json"); asJSON {
 				return json.NewEncoder(c.OutOrStdout()).Encode(map[string]any{"router": "ok", "key": "ok", "models": len(models)})

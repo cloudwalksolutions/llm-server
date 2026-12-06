@@ -224,13 +224,15 @@ func (l *LlamaCpp) streamed(ctx context.Context, params openai.ChatCompletionNew
 		yield(nil, err)
 		return
 	}
-	yield(finalStreamResponse(reasoning, answer, usage, metadata), nil)
+	final := finalStreamResponse(reasoning, answer, usage, metadata)
+	final.FinishReason = genai.FinishReason(accumulator.Choices[0].FinishReason)
+	yield(final, nil)
 }
 
 func failed(what string, err error) error {
 	if apiErr, ok := errors.AsType[*openai.Error](err); ok {
 		body, _ := io.ReadAll(apiErr.Response.Body)
-		return &StatusError{Status: apiErr.StatusCode, Body: string(body)}
+		return &Error{StatusCode: apiErr.StatusCode, Body: string(body)}
 	}
 	return fmt.Errorf("llama.cpp %s failed: %w", what, err)
 }

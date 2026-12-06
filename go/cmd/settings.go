@@ -22,19 +22,13 @@ func settingsFor(c *cobra.Command) (llm.Settings, error) {
 	return settings, nil
 }
 
-func modelFor(c *cobra.Command, model, thinking string) (*llm.LlamaCpp, string, error) {
+func clientFor(c *cobra.Command) (*llm.LlamaCpp, string, error) {
 	settings, err := settingsFor(c)
 	if err != nil {
 		return nil, "", err
 	}
 	retries, _ := c.Flags().GetInt("retries")
 	timeout, _ := c.Flags().GetDuration("timeout")
-	return llm.NewLlamaCpp(llm.LlamaCppConfig{
-		BaseURL:    settings.BaseURL(),
-		Model:      model,
-		APIKey:     settings.Key.Value,
-		Thinking:   llm.ThinkingLevel(thinking),
-		Timeout:    timeout,
-		MaxRetries: &retries,
-	}), settings.BaseURL(), nil
+	client := llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: settings.BaseURL(), APIKey: settings.Key.Value, Timeout: timeout, MaxRetries: &retries})
+	return client, settings.BaseURL(), nil
 }

@@ -64,9 +64,9 @@ var _ = Describe("LlamaCpp", func() {
 
 			_, err := generate(model, "Hello", true)
 
-			status, ok := errors.AsType[*llm.StatusError](err)
+			status, ok := errors.AsType[*llm.Error](err)
 			Expect(ok).To(BeTrue(), err.Error())
-			Expect(status.Status).To(Equal(401))
+			Expect(status.StatusCode).To(Equal(401))
 			Expect(status.Body).To(Equal("no key, no answer"))
 			Expect(err).To(MatchError("llama.cpp returned status 401: no key, no answer"))
 		})
@@ -717,9 +717,9 @@ var _ = Describe("LlamaCpp", func() {
 
 			_, err := model.Models(context.Background())
 
-			status, ok := errors.AsType[*llm.StatusError](err)
+			status, ok := errors.AsType[*llm.Error](err)
 			Expect(ok).To(BeTrue(), err.Error())
-			Expect(status.Status).To(Equal(401))
+			Expect(status.StatusCode).To(Equal(401))
 		})
 	})
 
