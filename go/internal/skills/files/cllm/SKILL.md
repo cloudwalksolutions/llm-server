@@ -11,7 +11,8 @@ to stderr, so stdout is always just the answer.
 
 ## Before anything
 
-Run `cllm health`. It prints the server in use, the key's first three characters (never more),
+Run `cllm health`. It prints the server in use and the key's first three characters (never
+more), each with where it came from (`--host`, an environment variable, or the config file),
 `router ok`, how many models the server routes, and the ComfyUI endpoint when one is configured.
 Every command exits with one of these:
 
