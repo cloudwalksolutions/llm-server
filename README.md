@@ -109,6 +109,7 @@ name that would not survive interpolation, or a control character in any value.
 make lint          # shellcheck
 make test-unit     # offline: config refusal, derived context, defaults/overrides, goldens
 make verify        # live: config vs deployed vs process vs /slots, a streamed tool call, and an image read where a projector is set
+make verify-long-prompt  # live, minutes of the model's time: a prompt that nearly fills the window, through the public address, never quiet for long
 make test-drift    # asserts verify actually goes RED when the target drifts
 make test-context  # effective window, long prompts, tool-shaped turns, truncation
 make test          # API smoke test
