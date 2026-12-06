@@ -1,0 +1,62 @@
+version: 2
+project_name: cllm
+
+git:
+  ignore_tags:
+    - "go/*"
+    - "python/*"
+
+before:
+  hooks:
+    - go -C go mod tidy
+
+builds:
+  - id: cllm
+    dir: go
+    main: ./cmd/cllm
+    binary: cllm
+    env: [CGO_ENABLED=0]
+    goos: [darwin, linux]
+    goarch: [amd64, arm64]
+    ldflags:
+      - -s -w
+      - -X main.version={{ .Version }}
+      - -X main.commit={{ .ShortCommit }}
+      - -X main.date={{ .Date }}
+
+archives:
+  - id: cllm
+    formats: [tar.gz]
+    name_template: >-
+      {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+  filters:
+    exclude: ["^docs:", "^test:", "^chore:", "^ci:"]
+
+homebrew_casks:
+  - name: cllm
+    repository:
+      owner: cloudwalksolutions
+      name: homebrew-tap
+      git:
+        url: git@github.com:cloudwalksolutions/homebrew-tap.git
+        private_key: "{{ .Env.HOMEBREW_TAP_DEPLOY_KEY }}"
+    skip_upload: auto
+    homepage: "https://github.com/cloudwalksolutions/llm-server"
+    description: "Your own LLM server, from the command line"
+    custom_block: |
+      postflight_steps do
+        on_macos do
+          run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ "{{" }}staged_path{{ "}}" }}/cllm"]
+        end
+      end
+
+release:
+  draft: false
+  prerelease: auto
+  target_commitish: "{{ .FullCommit }}"

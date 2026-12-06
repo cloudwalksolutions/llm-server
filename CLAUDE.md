@@ -69,6 +69,10 @@ became 2816 tokens.
   lines of cobra over `go/llm`, so a capability `cllm` needs goes into both client packages
   first, with its tests there. The CLI has no suite of its own and is outside the coverage
   gate: the SDK's tests and `make go-integration` are the proof, the skill is the manual
+- `go/internal/skills/files/cllm/SKILL.md` — the skill `cllm skills install` gives Claude Code
+  and pi; a spec runs every `cllm …` line in it with `--help`, so it can only name commands and
+  flags that exist. `.goreleaser.yaml` + `release.yml` cut `vX.Y.Z` (the CLI) on every merge to
+  `main` that touches `go/`
 - `.env` — `LLM_HOST`, `LLAMA_API_KEY`, `SSH_PASS` or `SSH_KEY`, and the SSH target
   `LLM_SSH_HOST`/`LLM_SSH_USER`/`LLM_SSH_JUMP` (gitignored). This repo is public: no
   address, user or host name belongs in a committed file, commit message or PR

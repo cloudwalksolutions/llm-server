@@ -292,24 +292,81 @@ COMFYUI_MCP_KEY=<openssl rand -hex 32>
 
 ## Clients
 
-Apps talk to this server, or to an Ollama, through two small packages that plug into Google ADK
-agents. Both speak llama.cpp's OpenAI-compatible API and Ollama's native API, stream, call tools,
-and return the model's reasoning as thought parts.
+Apps talk to this server through two packages, `go/llm` and `python/cloudwalk_llm`, built on
+the official OpenAI and MCP SDKs. Both open from the same configuration, ask a model with a
+flat request and answer, stream, attach pictures, offer tools, transcribe through whisper and
+render through ComfyUI; both also plug into Google ADK agents and speak to an Ollama.
 
 | Language | Path | Install |
 |---|---|---|
 | Go | `go/llm` | `go get github.com/cloudwalksolutions/llm-server/go@go/vX.Y.Z` |
 | Python | `python/cloudwalk_llm` | `cloudwalk-llm @ git+https://github.com/cloudwalksolutions/llm-server@python/vX.Y.Z#subdirectory=python` |
 
-Each package takes its connection settings as arguments and reads no environment, so apps keep
-their own settings. A release is two tags on the same commit, `go/vX.Y.Z` and `python/vX.Y.Z`,
+Configuration is read the way every SDK reads it: `LLM_HOST` and `LLAMA_API_KEY` from the
+environment, else `host:` and `key:` in `~/.config/cllm/config.yaml`; ComfyUI the same way with
+`COMFYUI_API_HOST` and `COMFYUI_MCP_KEY`, else `comfyui_host:` and `comfyui_key:`.
+
+```go
+client, err := llm.Open()
+res, err := client.Generate(ctx, llm.Request{
+    Prompt: "what does the sign say", System: "Be terse.",
+    Images: []llm.Image{picture},   // llm.ImageFile("sign.png")
+    Tools:  toolsJSON,              // an OpenAI tools array, untouched
+})
+res.Text, res.Reasoning, res.ToolCalls, res.FinishReason, res.Usage, res.Timings
+
+for ev, err := range client.Stream(ctx, req) { /* llm.TextDelta, llm.ReasoningDelta, llm.Done */ }
+transcript, err := client.Transcribe(ctx, llm.TranscribeRequest{Path: "talk.wav", Format: "verbose_json"})
+comfy, err := llm.OpenComfy()
+media, err := comfy.Generate(ctx, llm.ImageRequest{Prompt: "a pelican on a pier"})
+```
+
+```python
+client = LlamaCpp.open()
+res = await client.generate("what does the sign say", system="Be terse.", images=[Image.from_path("sign.png")], tools=tools)
+async with client.stream("...") as s:
+    async for delta in s.text_stream: ...
+    res = await s.get_final()
+transcript = await client.transcribe("talk.wav", format="verbose_json")
+media = await Comfy.open().generate("a pelican on a pier")
+```
+
+Errors are typed by status: `*llm.Error` with `llm.ErrUnauthorized` and `llm.ErrNotFound` in
+Go; `AuthenticationError` and `NotFoundError` under `LlmServerError` in Python.
+
+A release of the packages is two tags on the same commit, `go/vX.Y.Z` and `python/vX.Y.Z`,
 because Go finds a module in a subdirectory only by a tag carrying that prefix; pick the newest
 of each from `git tag --list 'go/v*' 'python/v*'`.
 
 `make test-unit` runs both packages offline. `make go-integration` and `make py-integration` run
-them against the server in `.env` and an Ollama: a local one when it answers on
-`OLLAMA_BASE_URL`, otherwise a Docker container that pulls `qwen2.5:3b` (about 2 GB) the first
-time. `USE_OLLAMA=false` skips the Ollama half.
+them against the server in `.env` (chat, whisper and ComfyUI) and an Ollama: a local one when it
+answers on `OLLAMA_BASE_URL`, otherwise a Docker container that pulls `qwen2.5:3b` (about 2 GB)
+the first time. `USE_OLLAMA=false` skips the Ollama half.
+
+## cllm
+
+`cllm` is the Go package as a binary, for a person at a terminal or a coding agent: it carries no
+logic of its own, so whatever it proves against the server, an app with the same configuration
+gets.
+
+```bash
+curl -fsSL https://cloudwalksolutions.dev/cllm | sh      # or: brew install --cask cloudwalksolutions/tap/cllm
+export LLM_HOST=llm.example.com LLAMA_API_KEY=...        # or host: and key: in ~/.config/cllm/config.yaml
+cllm health
+cllm what is the capital of france
+cat notes.md | cllm summarise this
+cllm -a photo.png what is on the sign
+cllm --tools tools.json "weather in Chicago?"            # prints the calls the model made, never runs them
+cllm transcribe meeting.m4a --format srt
+cllm generate "a pelican on a pier" -o pelican.png --open
+cllm video "waves on a beach" --seconds 2 -o waves.mp4
+cllm skills install                                      # teaches Claude Code and pi to use all of the above
+```
+
+Exit codes: 2 usage, 3 no such model (stderr names the routed ones), 4 the key was refused,
+5 the server failed. A merge to `main` that touches `go/` releases the next patch version as a
+GitHub release and a Homebrew cask; `go/vX.Y.Z` and `python/vX.Y.Z` tags are the packages'
+own.
 
 ## Docs
 

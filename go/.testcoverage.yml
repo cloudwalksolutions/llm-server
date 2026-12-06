@@ -4,3 +4,4 @@ threshold:
 exclude:
   paths:
     - ^cmd/
+    - ^internal/skills/
