@@ -34,6 +34,12 @@ class TestLlamaCppAgainstTheLiveServer:
     async def test_generates_a_text_response(self, live):
         assert await generate(live(), "Say hello")
 
+    async def test_transcribes_the_recording_in_the_fixtures_through_the_router(self, live):
+        transcript = await live().transcribe("../tests/fixtures/audio/jfk.wav", format="verbose_json")
+
+        assert "ask not what your country can do for you" in transcript.text.lower()
+        assert '"segments"' in transcript.body
+
     async def test_returns_parseable_json_when_thinking_is_off(self, live):
         text = await generate(live(ThinkingLevel.OFF), 'Reply with ONLY this JSON, no other text: {"ok": true}')
 

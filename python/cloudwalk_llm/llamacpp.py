@@ -1,6 +1,7 @@
 import asyncio
 import json
 import secrets
+from pathlib import Path
 from typing import Any, AsyncGenerator
 
 import httpx
@@ -12,7 +13,7 @@ from google.adk.models.llm_response import LlmResponse
 from google.genai import types
 from pydantic import Field
 
-from cloudwalk_llm.api import Image, Response, Stream, request_for, response_of
+from cloudwalk_llm.api import TRANSCRIPT_FORMATS, Image, Response, Stream, Transcript, request_for, response_of
 from cloudwalk_llm.errors import LlmServerError
 from cloudwalk_llm.openai import (
     PLAIN_SPACES,
@@ -77,6 +78,23 @@ class LlamaCpp(BaseLlm):
     ) -> Stream:
         request = request_for(prompt, system=system, images=images or [], tools=tools)
         return Stream(self._configured_for(model, thinking).generate_content_async(request, stream=True))
+
+    async def transcribe(self, path: str | Path, *, format: str = "text") -> Transcript:
+        if format not in TRANSCRIPT_FORMATS:
+            raise ValueError(f"format is text, json, srt, vtt or verbose_json, not {format!r}")
+        path = Path(path)
+        data = path.read_bytes()
+        async with asyncio.timeout(self.timeout):
+            async with self.client() as client:
+                try:
+                    raw = await client.audio.transcriptions.with_raw_response.create(
+                        file=(path.name, data), model="whisper-1", response_format=format, extra_headers=self.headers(),
+                    )
+                except openai.APIStatusError as error:
+                    raise LlmServerError.from_status("whisper", error.status_code, error.response.text) from None
+        body = raw.text
+        text = json.loads(body)["text"] if format in ("json", "verbose_json") else body
+        return Transcript(text=text, body=body)
 
     def _configured_for(self, model: str, thinking: ThinkingLevel | None) -> "LlamaCpp":
         changes = {name: value for name, value in (("model", model), ("thinking", thinking)) if value}
