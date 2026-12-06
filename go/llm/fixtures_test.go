@@ -134,8 +134,13 @@ func collectFunctionCall(model contentGenerator, req *adkmodel.LLMRequest, strea
 	return nil
 }
 
+func writeJSON(w http.ResponseWriter, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(body)
+}
+
 func writeOpenAIResponse(w http.ResponseWriter, content string) {
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	writeJSON(w, map[string]any{
 		"choices": []map[string]any{
 			{"message": map[string]string{"role": "assistant", "content": content}, "finish_reason": "stop"},
 		},
@@ -144,7 +149,7 @@ func writeOpenAIResponse(w http.ResponseWriter, content string) {
 }
 
 func writeOpenAIResponseWithReasoning(w http.ResponseWriter, content, reasoning string) {
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	writeJSON(w, map[string]any{
 		"choices": []map[string]any{
 			{"message": map[string]any{"role": "assistant", "content": content, "reasoning_content": reasoning}, "finish_reason": "stop"},
 		},
@@ -170,7 +175,7 @@ func writeOpenAIStreamResponse(w http.ResponseWriter, words ...string) {
 }
 
 func writeOpenAIToolCallResponse(w http.ResponseWriter, fnName, argsJSON string) {
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	writeJSON(w, map[string]any{
 		"choices": []map[string]any{{
 			"message": map[string]any{
 				"role":    "assistant",

@@ -25,7 +25,7 @@ FORCED_CALL = '{"name":"get_weather","arguments":{"location":"Chicago"}}'
 
 
 def llamacpp(server, **overrides):
-    config = dict(model="test-model", base_url="http://llama", transport=server.transport, retry_wait=0)
+    config = dict(model="test-model", base_url="http://llama", transport=server.transport)
     config.update(overrides)
     return LlamaCpp(**config)
 
@@ -66,7 +66,7 @@ class TestWhenATransientErrorPrecedesSuccess:
     async def test_retries_until_it_succeeds(self, server):
         def flaky(request):
             if server.hits <= 2:
-                return httpx.Response(503, text="loading")
+                return httpx.Response(503, text="loading", headers={"Retry-After": "0"})
             return httpx.Response(200, json=openai_response("Recovered"))
         server.respond_with(flaky)
 
@@ -159,6 +159,12 @@ class TestWithStreamingEnabled:
         assert extract_text(final.content) == "Hello world!"
         assert final.usage_metadata.prompt_token_count == 5
         assert final.usage_metadata.candidates_token_count == 3
+
+    async def test_a_data_line_that_is_not_a_chunk_is_an_error_not_a_shorter_answer(self, server):
+        server.stream("data: not a chunk\n\n" + openai_stream("Hello", " world"))
+
+        with pytest.raises(LlmServerError, match="stream failed"):
+            await generate(llamacpp(server), "Hello", stream=True)
 
     async def test_streams_plain_spaces_where_the_model_writes_no_break_ones(self, server):
         server.stream(openai_stream("Dr. Quigley's", " Marina"))

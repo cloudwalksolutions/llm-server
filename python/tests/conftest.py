@@ -17,7 +17,7 @@ class FakeServer:
         self._respond = respond
 
     def status(self, code):
-        self.respond_with(lambda request: httpx.Response(code, text="boom"))
+        self.respond_with(lambda request: httpx.Response(code, text="boom", headers={"Retry-After": "0"}))
 
     def json(self, payload):
         self.respond_with(lambda request: httpx.Response(200, json=payload))

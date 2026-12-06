@@ -1,11 +1,16 @@
+import asyncio
 import json
 import secrets
 from typing import Any, AsyncGenerator
 
 import httpx
+import openai
+from google.adk.models._capabilities import LlmCapabilities
+from google.adk.models.base_llm import BaseLlm
 from google.adk.models.llm_request import LlmRequest
 from google.adk.models.llm_response import LlmResponse
 from google.genai import types
+from pydantic import Field
 
 from cloudwalk_llm.errors import LlmServerError
 from cloudwalk_llm.openai import (
@@ -19,7 +24,6 @@ from cloudwalk_llm.openai import (
     with_system_instruction,
 )
 from cloudwalk_llm.thinking import ThinkingLevel, thinking_on
-from cloudwalk_llm.transport import HttpLlm
 
 FINISH_REASONS = {
     "stop": types.FinishReason.STOP,
@@ -34,12 +38,32 @@ def thinking_off_request(model: str) -> dict[str, Any]:
     return {"chat_template_kwargs": {"enable_thinking": False}}
 
 
-class LlamaCpp(HttpLlm):
+class LlamaCpp(BaseLlm):
+    base_url: str
     api_key: str = ""
+    timeout: float = 120.0
+    retries: int = 5
+    transport: httpx.AsyncBaseTransport | None = Field(default=None, exclude=True)
     temperature: float | None = None
     top_p: float | None = None
     max_tokens: int | None = None
     thinking: ThinkingLevel | None = None
+
+    @property
+    def capabilities(self) -> LlmCapabilities:
+        return LlmCapabilities(output_schema_and_tools=False)
+
+    def headers(self) -> dict[str, Any]:
+        return {} if self.api_key else {"Authorization": openai.omit}
+
+    def client(self) -> openai.AsyncOpenAI:
+        return openai.AsyncOpenAI(
+            base_url=f"{self.base_url.rstrip('/')}/v1",
+            api_key=self.api_key or "none",
+            max_retries=self.retries,
+            timeout=self.timeout,
+            http_client=httpx.AsyncClient(transport=self.transport) if self.transport else None,
+        )
 
     def request_body(self, llm_request: LlmRequest, stream: bool) -> dict[str, Any]:
         body: dict[str, Any] = {
@@ -63,66 +87,61 @@ class LlamaCpp(HttpLlm):
             body.update(thinking_off_request(self.model))
         return body
 
-    def headers(self) -> dict[str, str]:
-        headers = super().headers()
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
-        return headers
-
     async def generate_content_async(
         self, llm_request: LlmRequest, stream: bool = False
     ) -> AsyncGenerator[LlmResponse, None]:
         forced = requires_tool_call(llm_request)
-        async with self.post("/v1/chat/completions", self.request_body(llm_request, stream), "llama.cpp") as response:
-            if stream:
-                async for item in self._stream(response, forced):
-                    yield item
-            else:
-                yield self._complete(await response.aread(), forced)
+        body = self.request_body(llm_request, stream)
+        extra_body = {key: body.pop(key) for key in ("chat_template_kwargs", "reasoning_budget_tokens") if key in body}
+        async with asyncio.timeout(self.timeout):
+            async with self.client() as client:
+                try:
+                    completion = await client.chat.completions.create(**body, extra_body=extra_body, extra_headers=self.headers())
+                    if stream:
+                        async for item in self._stream(completion, forced):
+                            yield item
+                    else:
+                        yield self._complete(completion, forced)
+                except openai.APIStatusError as error:
+                    raise LlmServerError(f"llama.cpp returned status {error.status_code}: {error.response.text}") from None
+                except (json.JSONDecodeError, httpx.HTTPError) as error:
+                    raise LlmServerError(f"llama.cpp stream failed: {error}") from None
 
-    def _complete(self, raw: bytes, forced: bool) -> LlmResponse:
-        payload = json.loads(raw)
-        choices = payload.get("choices") or []
-        if not choices:
+    def _complete(self, completion: openai.types.chat.ChatCompletion, forced: bool) -> LlmResponse:
+        if not completion.choices:
             raise LlmServerError("llama.cpp returned no choices")
-        message = choices[0].get("message") or {}
-        usage = payload.get("usage") or {}
-        tool_calls = [tool_call_part(call.get("id"), call["function"]["name"], call["function"].get("arguments") or "")
-                      for call in message.get("tool_calls") or []]
-        answer = answer_parts((message.get("content") or "").translate(PLAIN_SPACES), tool_calls, forced)
+        choice = completion.choices[0]
+        message = choice.message
+        tool_calls = [tool_call_part(call.id, call.function.name, call.function.arguments)
+                      for call in message.tool_calls or [] if call.type == "function"]
+        answer = answer_parts((message.content or "").translate(PLAIN_SPACES), tool_calls, forced)
+        usage = completion.usage
         return LlmResponse(
-            content=types.Content(role="model", parts=thought_parts(message.get("reasoning_content") or "") + answer),
-            usage_metadata=usage_metadata(usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0)),
-            finish_reason=FINISH_REASONS.get(choices[0].get("finish_reason")),
+            content=types.Content(role="model", parts=thought_parts(extra(message, "reasoning_content")) + answer),
+            usage_metadata=usage_metadata(usage.prompt_tokens if usage else 0, usage.completion_tokens if usage else 0),
+            finish_reason=FINISH_REASONS.get(choice.finish_reason),
             partial=False,
             turn_complete=True,
         )
 
-    async def _stream(self, response: httpx.Response, forced: bool) -> AsyncGenerator[LlmResponse, None]:
+    async def _stream(self, chunks: openai.AsyncStream, forced: bool) -> AsyncGenerator[LlmResponse, None]:
         accumulated = ""
         reasoning = ""
         usage = None
         tool_calls = ToolCallAccumulator()
-        async for line in response.aiter_lines():
-            if not line.startswith("data: ") or line == "data: [DONE]":
+        async for chunk in chunks:
+            if chunk.usage:
+                usage = usage_metadata(chunk.usage.prompt_tokens, chunk.usage.completion_tokens)
+            if not chunk.choices:
                 continue
-            try:
-                chunk = json.loads(line[len("data: "):])
-            except json.JSONDecodeError:
-                continue
-            if chunk.get("usage"):
-                usage = usage_metadata(chunk["usage"].get("prompt_tokens", 0), chunk["usage"].get("completion_tokens", 0))
-            choices = chunk.get("choices") or []
-            if not choices:
-                continue
-            delta = choices[0].get("delta") or {}
-            tool_calls.add(delta.get("tool_calls") or [])
-            if delta.get("reasoning_content"):
-                reasoning += delta["reasoning_content"]
+            delta = chunk.choices[0].delta
+            tool_calls.add([call.model_dump() for call in delta.tool_calls or []])
+            if thought := extra(delta, "reasoning_content"):
+                reasoning += thought
                 if thinking_on(self.thinking):
-                    yield partial_response(thought_parts(delta["reasoning_content"]))
-            if delta.get("content"):
-                content = delta["content"].translate(PLAIN_SPACES)
+                    yield partial_response(thought_parts(thought))
+            if delta.content:
+                content = delta.content.translate(PLAIN_SPACES)
                 accumulated += content
                 if not forced:
                     yield partial_response([types.Part(text=content)])
@@ -133,6 +152,10 @@ class LlamaCpp(HttpLlm):
             partial=False,
             turn_complete=True,
         )
+
+
+def extra(model: Any, key: str) -> str:
+    return (model.model_extra or {}).get(key) or ""
 
 
 def requires_tool_call(llm_request: LlmRequest) -> bool:

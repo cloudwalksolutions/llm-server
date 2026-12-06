@@ -1,13 +1,12 @@
 package llm
 
 import (
-	"bufio"
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"iter"
@@ -15,17 +14,22 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
+	"github.com/openai/openai-go/v4/packages/respjson"
+	"github.com/openai/openai-go/v4/shared"
 	adkmodel "google.golang.org/adk/v2/model"
 	"google.golang.org/genai"
 )
 
-const defaultLlamaCppTimeout = 2 * time.Minute
+const (
+	defaultLlamaCppTimeout = 2 * time.Minute
+	defaultLlamaCppRetries = 5
+)
 
 type LlamaCpp struct {
-	baseURL     string
+	client      openai.Client
 	modelName   string
-	apiKey      string
-	httpClient  *http.Client
 	temperature float64
 	maxTokens   int
 	topP        float64
@@ -43,18 +47,27 @@ type LlamaCppConfig struct {
 	Thinking    ThinkingLevel
 	HTTPClient  *http.Client
 	Timeout     time.Duration
+	MaxRetries  *int
 }
 
 func NewLlamaCpp(cfg LlamaCppConfig) *LlamaCpp {
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
-		httpClient = ResilientHTTPClient()
+		httpClient = &http.Client{}
+	}
+	retries := defaultLlamaCppRetries
+	if cfg.MaxRetries != nil {
+		retries = *cfg.MaxRetries
 	}
 	return &LlamaCpp{
-		baseURL:     cfg.BaseURL,
+		client: openai.NewClient(
+			option.WithBaseURL(strings.TrimRight(cfg.BaseURL, "/")+"/v1"),
+			option.WithAPIKey(cfg.APIKey),
+			option.WithHTTPClient(httpClient),
+			option.WithMaxRetries(retries),
+			option.WithUnsafeAllowHTTP(),
+		),
 		modelName:   cfg.Model,
-		apiKey:      cfg.APIKey,
-		httpClient:  httpClient,
 		temperature: cfg.Temperature,
 		maxTokens:   cfg.MaxTokens,
 		topP:        cfg.TopP,
@@ -72,114 +85,148 @@ func (l *LlamaCpp) GenerateContent(ctx context.Context, req *adkmodel.LLMRequest
 		ctx, cancel := context.WithTimeout(ctx, l.timeout)
 		defer cancel()
 
-		chatReq := openAIChatRequest{
-			Model:       l.modelName,
-			Messages:    withSystemInstruction(ConvertToChatMessages(req.Contents), req),
-			Stream:      stream,
-			Temperature: l.temperature,
-			TopP:        l.topP,
-		}
-
-		if stream {
-			chatReq.StreamOptions = &streamOptions{IncludeUsage: true}
-		}
-
+		params, opts := l.params(req, stream)
 		forced := requiresToolCall(req.Config)
-		if req.Config != nil && len(req.Config.Tools) > 0 {
-			chatReq.Tools = ConvertTools(req.Config.Tools)
-		}
-		if forced {
-			chatReq.ResponseFormat = toolCallFormat(chatReq.Tools)
-			chatReq.ReasoningBudgetTokens = new(int)
-		}
-
-		if l.maxTokens > 0 {
-			chatReq.MaxTokens = l.maxTokens
-		}
-
-		if l.thinking.On() {
-			chatReq.ReasoningEffort = string(l.thinking)
-		} else {
-			thinkingOffFor(l.modelName)(&chatReq)
-		}
-
-		jsonBody, err := json.Marshal(chatReq)
-		if err != nil {
-			yield(nil, fmt.Errorf("failed to marshal request: %w", err))
-			return
-		}
-
-		url := fmt.Sprintf("%s/v1/chat/completions", l.baseURL)
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(jsonBody))
-		if err != nil {
-			yield(nil, fmt.Errorf("failed to create request: %w", err))
-			return
-		}
-		httpReq.Header.Set("Content-Type", "application/json")
-		if l.apiKey != "" {
-			httpReq.Header.Set("Authorization", "Bearer "+l.apiKey)
-		}
-
-		resp, err := l.httpClient.Do(httpReq)
-		if err != nil {
-			yield(nil, fmt.Errorf("llama.cpp request to %q failed (model %q, stream=%t): %w", url, l.modelName, stream, err))
-			return
-		}
-		defer func() { _ = resp.Body.Close() }()
-
 		if stream {
-			l.handleStreamResponse(resp, forced, yield)
+			l.streamed(ctx, params, opts, forced, yield)
 		} else {
-			l.handleFullResponse(resp, forced, yield)
+			l.complete(ctx, params, opts, forced, yield)
 		}
 	}
 }
 
-func (l *LlamaCpp) handleFullResponse(resp *http.Response, forced bool, yield func(*adkmodel.LLMResponse, error) bool) {
-	body, err := io.ReadAll(resp.Body)
+func (l *LlamaCpp) params(req *adkmodel.LLMRequest, stream bool) (openai.ChatCompletionNewParams, []option.RequestOption) {
+	params := openai.ChatCompletionNewParams{
+		Model:    l.modelName,
+		Messages: withSystemInstruction(ConvertToChatMessages(req.Contents), req),
+	}
+	var opts []option.RequestOption
+	if stream {
+		params.StreamOptions = openai.ChatCompletionStreamOptionsParam{IncludeUsage: openai.Bool(true)}
+	}
+	if l.temperature != 0 {
+		params.Temperature = openai.Float(l.temperature)
+	}
+	if l.topP != 0 {
+		params.TopP = openai.Float(l.topP)
+	}
+	if l.maxTokens > 0 {
+		params.MaxTokens = openai.Int(int64(l.maxTokens))
+	}
+	if req.Config != nil && len(req.Config.Tools) > 0 {
+		params.Tools = ConvertTools(req.Config.Tools)
+	}
+	if requiresToolCall(req.Config) {
+		params.ResponseFormat = toolCallFormat(params.Tools)
+		opts = append(opts, option.WithJSONSet("reasoning_budget_tokens", 0))
+	}
+	if l.thinking.On() {
+		params.ReasoningEffort = shared.ReasoningEffort(l.thinking)
+	} else {
+		opts = append(opts, thinkingOffFor(l.modelName)(&params)...)
+	}
+	return params, opts
+}
+
+func (l *LlamaCpp) complete(ctx context.Context, params openai.ChatCompletionNewParams, opts []option.RequestOption, forced bool, yield func(*adkmodel.LLMResponse, error) bool) {
+	completion, err := l.client.Chat.Completions.New(ctx, params, opts...)
 	if err != nil {
-		yield(nil, fmt.Errorf("failed to read response: %w", err))
+		yield(nil, failed("request", err))
+		return
+	}
+	if len(completion.Choices) == 0 {
+		yield(nil, errors.New("llama.cpp returned no choices"))
 		return
 	}
 
-	if resp.StatusCode != http.StatusOK {
-		yield(nil, fmt.Errorf("llama.cpp returned status %d: %s", resp.StatusCode, string(body)))
-		return
-	}
-
-	var chatResp openAIChatResponse
-	if err := json.Unmarshal(body, &chatResp); err != nil {
-		yield(nil, fmt.Errorf("failed to unmarshal response: %w", err))
-		return
-	}
-
-	if len(chatResp.Choices) == 0 {
-		yield(nil, fmt.Errorf("llama.cpp returned no choices"))
-		return
-	}
-
-	msg := chatResp.Choices[0].Message
+	choice := completion.Choices[0]
 	var toolCalls []*genai.Part
-	for _, tc := range msg.ToolCalls {
-		var args map[string]any
-		_ = json.Unmarshal([]byte(tc.Function.Arguments), &args)
-		toolCalls = append(toolCalls, &genai.Part{
-			FunctionCall: &genai.FunctionCall{ID: tc.ID, Name: tc.Function.Name, Args: args},
-		})
+	for _, call := range choice.Message.ToolCalls {
+		toolCalls = append(toolCalls, functionCallPart(call.ID, call.Function.Name, call.Function.Arguments))
 	}
-
-	answer, err := answerParts(plainSpaces.Replace(msg.Content), toolCalls, forced)
+	answer, err := answerParts(plainSpaces.Replace(choice.Message.Content), toolCalls, forced)
 	if err != nil {
 		yield(nil, err)
 		return
 	}
 
 	yield(&adkmodel.LLMResponse{
-		Content:       &genai.Content{Role: "model", Parts: append(thoughtParts(msg.ReasoningContent), answer...)},
-		UsageMetadata: usageMetadata(chatResp.Usage.PromptTokens, chatResp.Usage.CompletionTokens),
-		FinishReason:  genai.FinishReason(chatResp.Choices[0].FinishReason),
+		Content:       &genai.Content{Role: "model", Parts: append(thoughtParts(extraString(choice.Message.JSON.ExtraFields, "reasoning_content")), answer...)},
+		UsageMetadata: usageMetadata(int(completion.Usage.PromptTokens), int(completion.Usage.CompletionTokens)),
+		FinishReason:  genai.FinishReason(choice.FinishReason),
 		TurnComplete:  true,
 	}, nil)
+}
+
+func (l *LlamaCpp) streamed(ctx context.Context, params openai.ChatCompletionNewParams, opts []option.RequestOption, forced bool, yield func(*adkmodel.LLMResponse, error) bool) {
+	stream := l.client.Chat.Completions.NewStreaming(ctx, params, opts...)
+	defer func() { _ = stream.Close() }()
+
+	var accumulator openai.ChatCompletionAccumulator
+	var accumulated, reasoning string
+	var usage *genai.GenerateContentResponseUsageMetadata
+	for stream.Next() {
+		chunk := stream.Current()
+		accumulator.AddChunk(chunk)
+		if chunk.JSON.Usage.Valid() {
+			usage = usageMetadata(int(chunk.Usage.PromptTokens), int(chunk.Usage.CompletionTokens))
+		}
+		if len(chunk.Choices) == 0 {
+			continue
+		}
+
+		delta := chunk.Choices[0].Delta
+		if thought := extraString(delta.JSON.ExtraFields, "reasoning_content"); thought != "" {
+			reasoning += thought
+			if l.thinking.On() && !yield(partialResponse(thoughtParts(thought)), nil) {
+				return
+			}
+		}
+		if delta.Content != "" {
+			content := plainSpaces.Replace(delta.Content)
+			accumulated += content
+			if !forced && !yield(partialResponse([]*genai.Part{{Text: content}}), nil) {
+				return
+			}
+		}
+	}
+	if err := stream.Err(); err != nil {
+		yield(nil, failed("stream", err))
+		return
+	}
+
+	var toolCalls []*genai.Part
+	if len(accumulator.Choices) > 0 {
+		for _, call := range accumulator.Choices[0].Message.ToolCalls {
+			toolCalls = append(toolCalls, functionCallPart(call.ID, call.Function.Name, call.Function.Arguments))
+		}
+	}
+	answer, err := answerParts(accumulated, toolCalls, forced)
+	if err != nil {
+		yield(nil, err)
+		return
+	}
+	yield(finalStreamResponse(reasoning, answer, usage), nil)
+}
+
+func failed(what string, err error) error {
+	if apiErr, ok := errors.AsType[*openai.Error](err); ok {
+		body, _ := io.ReadAll(apiErr.Response.Body)
+		return fmt.Errorf("llama.cpp returned status %d: %s", apiErr.StatusCode, body)
+	}
+	return fmt.Errorf("llama.cpp %s failed: %w", what, err)
+}
+
+func extraString(fields map[string]respjson.Field, key string) string {
+	var text string
+	_ = json.Unmarshal([]byte(fields[key].Raw()), &text)
+	return text
+}
+
+func functionCallPart(id, name, arguments string) *genai.Part {
+	var args map[string]any
+	_ = json.Unmarshal([]byte(arguments), &args)
+	return &genai.Part{FunctionCall: &genai.FunctionCall{ID: id, Name: name, Args: args}}
 }
 
 func answerParts(content string, toolCalls []*genai.Part, forced bool) ([]*genai.Part, error) {
@@ -199,22 +246,22 @@ func requiresToolCall(config *genai.GenerateContentConfig) bool {
 		config.ToolConfig.FunctionCallingConfig.Mode == genai.FunctionCallingConfigModeAny
 }
 
-func toolCallFormat(tools []OpenAITool) map[string]any {
+func toolCallFormat(tools []openai.ChatCompletionToolUnionParam) openai.ChatCompletionNewParamsResponseFormatUnion {
 	calls := make([]any, 0, len(tools))
 	for _, tool := range tools {
+		function := tool.GetFunction()
 		calls = append(calls, map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"name":      map[string]any{"const": tool.Function.Name},
-				"arguments": tool.Function.Parameters,
+				"name":      map[string]any{"const": function.Name},
+				"arguments": function.Parameters,
 			},
 			"required": []string{"name", "arguments"},
 		})
 	}
-	return map[string]any{
-		"type":        "json_schema",
-		"json_schema": map[string]any{"name": "tool_call", "schema": map[string]any{"anyOf": calls}},
-	}
+	return openai.ChatCompletionNewParamsResponseFormatUnion{OfJSONSchema: &shared.ResponseFormatJSONSchemaParam{
+		JSONSchema: shared.ResponseFormatJSONSchemaJSONSchemaParam{Name: "tool_call", Schema: map[string]any{"anyOf": calls}},
+	}}
 }
 
 func forcedCallParts(content string) ([]*genai.Part, error) {
@@ -236,88 +283,31 @@ func newCallID() string {
 
 type modelFamily struct {
 	matches     func(model string) bool
-	thinkingOff func(req *openAIChatRequest)
+	thinkingOff func(params *openai.ChatCompletionNewParams) []option.RequestOption
 }
 
 var modelFamilies = []modelFamily{
 	{
-		matches:     func(model string) bool { return strings.HasPrefix(model, "gpt-oss") },
-		thinkingOff: func(req *openAIChatRequest) { req.ReasoningEffort = string(ThinkingLow) },
+		matches: func(model string) bool { return strings.HasPrefix(model, "gpt-oss") },
+		thinkingOff: func(params *openai.ChatCompletionNewParams) []option.RequestOption {
+			params.ReasoningEffort = shared.ReasoningEffort(ThinkingLow)
+			return nil
+		},
 	},
 }
 
-func thinkingOffFor(model string) func(*openAIChatRequest) {
+func thinkingOffFor(model string) func(*openai.ChatCompletionNewParams) []option.RequestOption {
 	for _, family := range modelFamilies {
 		if family.matches(model) {
 			return family.thinkingOff
 		}
 	}
-	return func(req *openAIChatRequest) { req.ChatTemplateKwargs = map[string]any{"enable_thinking": false} }
+	return func(*openai.ChatCompletionNewParams) []option.RequestOption {
+		return []option.RequestOption{option.WithJSONSet("chat_template_kwargs", map[string]any{"enable_thinking": false})}
+	}
 }
 
 var plainSpaces = strings.NewReplacer(" ", " ", " ", " ")
-
-func (l *LlamaCpp) handleStreamResponse(resp *http.Response, forced bool, yield func(*adkmodel.LLMResponse, error) bool) {
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		yield(nil, fmt.Errorf("llama.cpp returned status %d: %s", resp.StatusCode, string(body)))
-		return
-	}
-
-	var accumulated, reasoning string
-	var usage *genai.GenerateContentResponseUsageMetadata
-	toolCalls := newToolCallAccumulator()
-	scanner := bufio.NewScanner(resp.Body)
-	for scanner.Scan() {
-		line := scanner.Text()
-		if !strings.HasPrefix(line, "data: ") || line == "data: [DONE]" {
-			continue
-		}
-
-		var chunk openAIStreamChunk
-		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &chunk); err != nil {
-			continue
-		}
-
-		if chunk.Usage != nil {
-			usage = usageMetadata(chunk.Usage.PromptTokens, chunk.Usage.CompletionTokens)
-		}
-
-		if len(chunk.Choices) == 0 {
-			continue
-		}
-
-		delta := chunk.Choices[0].Delta
-		toolCalls.add(delta.ToolCalls)
-
-		reasoning += delta.ReasoningContent
-		if delta.ReasoningContent != "" && l.thinking.On() {
-			if !yield(partialResponse(thoughtParts(delta.ReasoningContent)), nil) {
-				return
-			}
-		}
-
-		if delta.Content != "" {
-			content := plainSpaces.Replace(delta.Content)
-			accumulated += content
-			if !forced && !yield(partialResponse([]*genai.Part{{Text: content}}), nil) {
-				return
-			}
-		}
-	}
-
-	if err := scanner.Err(); err != nil {
-		yield(nil, fmt.Errorf("llama.cpp stream broke off: %w", err))
-		return
-	}
-
-	answer, err := answerParts(accumulated, toolCalls.parts(), forced)
-	if err != nil {
-		yield(nil, err)
-		return
-	}
-	yield(finalStreamResponse(reasoning, answer, usage), nil)
-}
 
 func partialResponse(parts []*genai.Part) *adkmodel.LLMResponse {
 	return &adkmodel.LLMResponse{
@@ -337,124 +327,6 @@ func finalStreamResponse(reasoning string, answer []*genai.Part, usage *genai.Ge
 }
 
 func (l *LlamaCpp) IsAvailable(ctx context.Context) bool {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/v1/models", l.baseURL), nil)
-	if err != nil {
-		return false
-	}
-	if l.apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+l.apiKey)
-	}
-
-	resp, err := l.httpClient.Do(req)
-	if err != nil {
-		return false
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	return resp.StatusCode == http.StatusOK
-}
-
-type openAIChatRequest struct {
-	Model                 string         `json:"model"`
-	Messages              []ChatMessage  `json:"messages"`
-	Stream                bool           `json:"stream"`
-	StreamOptions         *streamOptions `json:"stream_options,omitempty"`
-	Temperature           float64        `json:"temperature,omitempty"`
-	TopP                  float64        `json:"top_p,omitempty"`
-	MaxTokens             int            `json:"max_tokens,omitempty"`
-	Tools                 []OpenAITool   `json:"tools,omitempty"`
-	ResponseFormat        map[string]any `json:"response_format,omitempty"`
-	ReasoningBudgetTokens *int           `json:"reasoning_budget_tokens,omitempty"`
-	ChatTemplateKwargs    map[string]any `json:"chat_template_kwargs,omitempty"`
-	ReasoningEffort       string         `json:"reasoning_effort,omitempty"`
-}
-
-type streamOptions struct {
-	IncludeUsage bool `json:"include_usage"`
-}
-
-type openAIUsage struct {
-	PromptTokens     int `json:"prompt_tokens"`
-	CompletionTokens int `json:"completion_tokens"`
-	TotalTokens      int `json:"total_tokens"`
-}
-
-type openAIChatResponse struct {
-	Choices []struct {
-		Message struct {
-			Role             string     `json:"role"`
-			Content          string     `json:"content"`
-			ReasoningContent string     `json:"reasoning_content"`
-			ToolCalls        []ToolCall `json:"tool_calls,omitempty"`
-		} `json:"message"`
-		FinishReason string `json:"finish_reason"`
-	} `json:"choices"`
-	Usage openAIUsage `json:"usage"`
-}
-
-type openAIStreamChunk struct {
-	Choices []struct {
-		Delta struct {
-			Content          string                 `json:"content"`
-			ReasoningContent string                 `json:"reasoning_content"`
-			ToolCalls        []openAIStreamToolCall `json:"tool_calls"`
-		} `json:"delta"`
-		FinishReason *string `json:"finish_reason"`
-	} `json:"choices"`
-	Usage *openAIUsage `json:"usage"`
-}
-
-type openAIStreamToolCall struct {
-	Index    int    `json:"index"`
-	ID       string `json:"id"`
-	Function struct {
-		Name      string `json:"name"`
-		Arguments string `json:"arguments"`
-	} `json:"function"`
-}
-
-type toolCallAccumulator struct {
-	order   []int
-	byIndex map[int]*accumulatingToolCall
-}
-
-type accumulatingToolCall struct {
-	id        string
-	name      string
-	arguments strings.Builder
-}
-
-func newToolCallAccumulator() *toolCallAccumulator {
-	return &toolCallAccumulator{byIndex: map[int]*accumulatingToolCall{}}
-}
-
-func (t *toolCallAccumulator) add(fragments []openAIStreamToolCall) {
-	for _, fragment := range fragments {
-		acc, ok := t.byIndex[fragment.Index]
-		if !ok {
-			acc = &accumulatingToolCall{}
-			t.byIndex[fragment.Index] = acc
-			t.order = append(t.order, fragment.Index)
-		}
-		if fragment.ID != "" {
-			acc.id = fragment.ID
-		}
-		if fragment.Function.Name != "" {
-			acc.name = fragment.Function.Name
-		}
-		acc.arguments.WriteString(fragment.Function.Arguments)
-	}
-}
-
-func (t *toolCallAccumulator) parts() []*genai.Part {
-	var parts []*genai.Part
-	for _, index := range t.order {
-		acc := t.byIndex[index]
-		var args map[string]any
-		_ = json.Unmarshal([]byte(acc.arguments.String()), &args)
-		parts = append(parts, &genai.Part{
-			FunctionCall: &genai.FunctionCall{ID: acc.id, Name: acc.name, Args: args},
-		})
-	}
-	return parts
+	_, err := l.client.Models.List(ctx)
+	return err == nil
 }

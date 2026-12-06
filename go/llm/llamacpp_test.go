@@ -40,7 +40,7 @@ var _ = Describe("LlamaCpp", func() {
 			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusInternalServerError)
 			}))
-			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model", HTTPClient: &http.Client{}})
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model", MaxRetries: new(0)})
 		})
 
 		It("surfaces the error for non-streaming requests", func() {
@@ -58,7 +58,7 @@ var _ = Describe("LlamaCpp", func() {
 
 			_, err := generate(model, "Hello", false)
 
-			Expect(err).To(MatchError(ContainSubstring("failed to create request")))
+			Expect(err).To(MatchError(ContainSubstring("llama.cpp request failed")))
 		})
 
 		It("surfaces a sampling setting it cannot send as an error", func() {
@@ -66,7 +66,7 @@ var _ = Describe("LlamaCpp", func() {
 
 			_, err := generate(model, "Hello", false)
 
-			Expect(err).To(MatchError(ContainSubstring("failed to marshal request")))
+			Expect(err).To(MatchError(ContainSubstring("llama.cpp request failed")))
 		})
 	})
 
@@ -87,7 +87,7 @@ var _ = Describe("LlamaCpp", func() {
 			text, err := generate(model, "Hello", false)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(text).To(Equal("Hi there"))
-			Expect(captured["stream"]).To(BeFalse())
+			Expect(captured).NotTo(HaveKeyWithValue("stream", true))
 		})
 
 		It("returns plain spaces where the model writes no-break ones", func() {
@@ -106,7 +106,7 @@ var _ = Describe("LlamaCpp", func() {
 
 			_, err := generate(model, "Hello", false)
 
-			Expect(err).To(MatchError(ContainSubstring("failed to read response")))
+			Expect(err).To(MatchError(ContainSubstring("llama.cpp request failed")))
 		})
 
 		It("surfaces an answer that is not JSON as an error", func() {
@@ -116,7 +116,7 @@ var _ = Describe("LlamaCpp", func() {
 
 			_, err := generate(model, "Hello", false)
 
-			Expect(err).To(MatchError(ContainSubstring("failed to unmarshal response")))
+			Expect(err).To(MatchError(ContainSubstring("llama.cpp request failed")))
 		})
 
 		It("surfaces token usage on the response", func() {
@@ -138,13 +138,15 @@ var _ = Describe("LlamaCpp", func() {
 			Expect(first["content"]).To(Equal("Be helpful"))
 		})
 
-		It("caps the answer at the configured max tokens", func() {
-			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model", MaxTokens: 4096})
+		It("sends only the sampling settings that are set", func() {
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model", MaxTokens: 4096, TopP: 0.9})
 
 			_, err := generate(model, "Hello", false)
 
 			Expect(err).NotTo(HaveOccurred())
 			Expect(captured).To(HaveKeyWithValue("max_tokens", BeEquivalentTo(4096)))
+			Expect(captured).To(HaveKeyWithValue("top_p", 0.9))
+			Expect(captured).NotTo(HaveKey("temperature"))
 		})
 
 		It("sends no system message when the system instruction has no text", func() {
@@ -173,7 +175,7 @@ var _ = Describe("LlamaCpp", func() {
 	Context("when the response has no choices", func() {
 		BeforeEach(func() {
 			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{}})
+				writeJSON(w, map[string]any{"choices": []any{}})
 			}))
 			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model"})
 		})
@@ -185,26 +187,37 @@ var _ = Describe("LlamaCpp", func() {
 	})
 
 	Context("when a transient error precedes a successful response", func() {
-		It("retries with the configured client until it succeeds", func() {
+		It("retries until it succeeds", func() {
 			var hits int32
 			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if atomic.AddInt32(&hits, 1) <= 2 {
+					w.Header().Set("Retry-After", "0")
 					w.WriteHeader(http.StatusServiceUnavailable)
 					return
 				}
 				writeOpenAIResponse(w, "Recovered")
 			}))
-			model = llm.NewLlamaCpp(llm.LlamaCppConfig{
-				BaseURL:    server.URL,
-				Model:      "test-model",
-				HTTPClient: llm.NewRetryingHTTPClient(3, time.Millisecond, time.Millisecond),
-			})
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model", MaxRetries: new(2)})
 
 			text, err := generate(model, "Hello", false)
 
 			Expect(err).NotTo(HaveOccurred())
 			Expect(text).To(Equal("Recovered"))
 			Expect(hits).To(Equal(int32(3)))
+		})
+
+		It("gives up after the configured retries", func() {
+			var hits int32
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				atomic.AddInt32(&hits, 1)
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}))
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model", MaxRetries: new(0)})
+
+			_, err := generate(model, "Hello", false)
+
+			Expect(err).To(MatchError(ContainSubstring("status 503")))
+			Expect(hits).To(Equal(int32(1)))
 		})
 	})
 
@@ -239,16 +252,15 @@ var _ = Describe("LlamaCpp", func() {
 			Expect(captured["stream_options"]).To(HaveKeyWithValue("include_usage", true))
 		})
 
-		It("ignores a data line that is not a chunk and still assembles the rest", func() {
+		It("surfaces a data line that is not a chunk as an error, not a shorter answer", func() {
 			server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				_, _ = fmt.Fprint(w, "data: not a chunk\n\n")
 				writeOpenAIStreamResponse(w, "Hello", " world")
 			})
 
-			text, err := generate(model, "Hello", true)
+			_, err := generate(model, "Hello", true)
 
-			Expect(err).NotTo(HaveOccurred())
-			Expect(text).To(Equal("Hello world"))
+			Expect(err).To(MatchError(ContainSubstring("llama.cpp stream failed")))
 		})
 
 		It("stops after the first chunk when the consumer stops reading", func() {
@@ -562,14 +574,14 @@ var _ = Describe("LlamaCpp", func() {
 			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				models(w, r)
 			}))
-			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model", APIKey: "sk-test", HTTPClient: &http.Client{}})
+			model = llm.NewLlamaCpp(llm.LlamaCppConfig{BaseURL: server.URL, Model: "test-model", APIKey: "sk-test", MaxRetries: new(0)})
 		})
 
 		It("is available when the server lists its models to the API key", func() {
 			var header, path string
 			models = func(w http.ResponseWriter, r *http.Request) {
 				header, path = r.Header.Get("Authorization"), r.URL.Path
-				_, _ = fmt.Fprint(w, `{"data":[]}`)
+				writeJSON(w, map[string]any{"data": []any{}})
 			}
 
 			Expect(model.IsAvailable(context.Background())).To(BeTrue())

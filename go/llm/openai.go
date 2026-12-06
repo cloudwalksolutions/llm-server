@@ -6,138 +6,91 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/shared"
 	adkmodel "google.golang.org/adk/v2/model"
 	"google.golang.org/genai"
 )
 
-type ChatMessage struct {
-	Role             string     `json:"role"`
-	Content          string     `json:"content"`
-	ReasoningContent string     `json:"reasoning_content,omitempty"`
-	ToolCalls        []ToolCall `json:"tool_calls,omitempty"`
-	ToolCallID       string     `json:"tool_call_id,omitempty"`
-}
-
-type ToolCall struct {
-	ID       string       `json:"id"`
-	Type     string       `json:"type"`
-	Function FunctionCall `json:"function"`
-}
-
-type FunctionCall struct {
-	Name      string `json:"name"`
-	Arguments string `json:"arguments"`
-}
-
-type OpenAITool struct {
-	Type     string             `json:"type"`
-	Function OpenAIToolFunction `json:"function"`
-}
-
-type OpenAIToolFunction struct {
-	Name        string      `json:"name"`
-	Description string      `json:"description,omitempty"`
-	Parameters  *JSONSchema `json:"parameters,omitempty"`
-}
-
-type JSONSchema struct {
-	Type       string                  `json:"type"`
-	Properties *map[string]*JSONSchema `json:"properties,omitempty"`
-	Required   []string                `json:"required,omitempty"`
-}
-
-func convertSchema(s *genai.Schema) *JSONSchema {
+func convertSchema(s *genai.Schema) shared.FunctionParameters {
 	if s == nil {
-		return nil
+		return shared.FunctionParameters{"type": "object", "properties": map[string]any{}}
 	}
-	js := &JSONSchema{
-		Type:     strings.ToLower(string(s.Type)),
-		Required: s.Required,
-	}
-	if js.Type == "object" {
-		properties := make(map[string]*JSONSchema)
-		for k, v := range s.Properties {
-			properties[k] = convertSchema(v)
+	schema := shared.FunctionParameters{"type": strings.ToLower(string(s.Type))}
+	if schema["type"] == "object" {
+		properties := map[string]any{}
+		for name, property := range s.Properties {
+			properties[name] = map[string]any(convertSchema(property))
 		}
-		js.Properties = &properties
+		schema["properties"] = properties
 	}
-	return js
+	if len(s.Required) > 0 {
+		schema["required"] = s.Required
+	}
+	return schema
 }
 
-func emptyObjectSchema() *JSONSchema {
-	properties := map[string]*JSONSchema{}
-	return &JSONSchema{Type: "object", Properties: &properties}
-}
-
-func ConvertTools(tools []*genai.Tool) []OpenAITool {
-	var result []OpenAITool
+func ConvertTools(tools []*genai.Tool) []openai.ChatCompletionToolUnionParam {
+	var result []openai.ChatCompletionToolUnionParam
 	for _, tool := range tools {
 		for _, fn := range tool.FunctionDeclarations {
-			parameters := convertSchema(fn.Parameters)
-			if parameters == nil {
-				parameters = emptyObjectSchema()
+			function := shared.FunctionDefinitionParam{Name: fn.Name, Parameters: convertSchema(fn.Parameters)}
+			if fn.Description != "" {
+				function.Description = openai.String(fn.Description)
 			}
-			result = append(result, OpenAITool{
-				Type: "function",
-				Function: OpenAIToolFunction{
-					Name:        fn.Name,
-					Description: fn.Description,
-					Parameters:  parameters,
-				},
-			})
+			result = append(result, openai.ChatCompletionFunctionTool(function))
 		}
 	}
 	return result
 }
 
-func ConvertToChatMessages(contents []*genai.Content) []ChatMessage {
-	var messages []ChatMessage
+func ConvertToChatMessages(contents []*genai.Content) []openai.ChatCompletionMessageParamUnion {
+	var messages []openai.ChatCompletionMessageParamUnion
 	for _, content := range contents {
-		role := content.Role
-		if role == "model" {
-			role = "assistant"
-		}
-
 		reasoning := thoughts(content)
 		for _, part := range content.Parts {
 			if part.FunctionCall != nil {
-				messages = append(messages, ChatMessage{
-					Role:             "assistant",
-					ReasoningContent: reasoning,
-					ToolCalls: []ToolCall{{
-						ID:   part.FunctionCall.ID,
-						Type: "function",
-						Function: FunctionCall{
-							Name:      part.FunctionCall.Name,
-							Arguments: marshalArgs(part.FunctionCall.Args),
-						},
-					}},
-				})
+				messages = append(messages, toolCallMessage(part.FunctionCall, reasoning))
 				continue
 			}
-
 			if part.FunctionResponse != nil {
-				messages = append(messages, ChatMessage{
-					Role:       "tool",
-					ToolCallID: part.FunctionResponse.ID,
-					Content:    marshalArgs(part.FunctionResponse.Response),
-				})
+				messages = append(messages, openai.ToolMessage(marshalArgs(part.FunctionResponse.Response), part.FunctionResponse.ID))
 				continue
 			}
 		}
 
 		text := ExtractText(content)
-		if text != "" {
-			messages = append(messages, ChatMessage{
-				Role:    role,
-				Content: text,
-			})
+		if text == "" {
+			continue
+		}
+		if content.Role == "model" {
+			messages = append(messages, openai.AssistantMessage(text))
+		} else {
+			messages = append(messages, openai.UserMessage(text))
 		}
 	}
 	return messages
 }
 
-func withSystemInstruction(messages []ChatMessage, req *adkmodel.LLMRequest) []ChatMessage {
+func toolCallMessage(call *genai.FunctionCall, reasoning string) openai.ChatCompletionMessageParamUnion {
+	assistant := openai.ChatCompletionAssistantMessageParam{
+		ToolCalls: []openai.ChatCompletionMessageToolCallUnionParam{{
+			OfFunction: &openai.ChatCompletionMessageFunctionToolCallParam{
+				ID: call.ID,
+				Function: openai.ChatCompletionMessageFunctionToolCallFunctionParam{
+					Name:      call.Name,
+					Arguments: marshalArgs(call.Args),
+				},
+			},
+		}},
+	}
+	if reasoning != "" {
+		assistant.SetExtraFields(map[string]any{"reasoning_content": reasoning})
+	}
+	return openai.ChatCompletionMessageParamUnion{OfAssistant: &assistant}
+}
+
+func withSystemInstruction(messages []openai.ChatCompletionMessageParamUnion, req *adkmodel.LLMRequest) []openai.ChatCompletionMessageParamUnion {
 	if req.Config == nil || req.Config.SystemInstruction == nil {
 		return messages
 	}
@@ -145,7 +98,7 @@ func withSystemInstruction(messages []ChatMessage, req *adkmodel.LLMRequest) []C
 	if systemText == "" {
 		return messages
 	}
-	return append([]ChatMessage{{Role: "system", Content: systemText}}, messages...)
+	return append([]openai.ChatCompletionMessageParamUnion{openai.SystemMessage(systemText)}, messages...)
 }
 
 func thoughts(content *genai.Content) string {

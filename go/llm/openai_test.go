@@ -69,27 +69,35 @@ var _ = Describe("GenerateText", func() {
 	})
 })
 
+func asJSON(value any) map[string]any {
+	data, err := json.Marshal(value)
+	Expect(err).NotTo(HaveOccurred())
+	var parsed map[string]any
+	Expect(json.Unmarshal(data, &parsed)).To(Succeed())
+	return parsed
+}
+
 var _ = Describe("ConvertTools", func() {
 	parametersJSON := func(params *genai.Schema) string {
 		tools := llm.ConvertTools([]*genai.Tool{{
 			FunctionDeclarations: []*genai.FunctionDeclaration{{Name: "get_boat_types", Parameters: params}},
 		}})
-		data, err := json.Marshal(tools[0].Function.Parameters)
+		data, err := json.Marshal(asJSON(tools[0])["function"].(map[string]any)["parameters"])
 		Expect(err).NotTo(HaveOccurred())
 		return string(data)
 	}
 
 	It("emits a conformant object schema with properties for an empty-arg tool", func() {
-		Expect(parametersJSON(&genai.Schema{Type: genai.TypeObject})).To(Equal(`{"type":"object","properties":{}}`))
+		Expect(parametersJSON(&genai.Schema{Type: genai.TypeObject})).To(MatchJSON(`{"type":"object","properties":{}}`))
 	})
 
 	It("emits a conformant object schema for a tool with nil params", func() {
-		Expect(parametersJSON(nil)).To(Equal(`{"type":"object","properties":{}}`))
+		Expect(parametersJSON(nil)).To(MatchJSON(`{"type":"object","properties":{}}`))
 	})
 
 	It("keeps nested properties and required fields", func() {
 		Expect(parametersJSON(weatherTool().FunctionDeclarations[0].Parameters)).To(
-			Equal(`{"type":"object","properties":{"location":{"type":"string"}},"required":["location"]}`))
+			MatchJSON(`{"type":"object","properties":{"location":{"type":"string"}},"required":["location"]}`))
 	})
 })
 
@@ -103,10 +111,8 @@ var _ = Describe("ConvertToChatMessages", func() {
 		messages := llm.ConvertToChatMessages(contents)
 
 		Expect(messages).To(HaveLen(2))
-		Expect(messages[0].Role).To(Equal("user"))
-		Expect(messages[0].Content).To(Equal("hi"))
-		Expect(messages[1].Role).To(Equal("assistant"))
-		Expect(messages[1].Content).To(Equal("hello"))
+		Expect(asJSON(messages[0])).To(Equal(map[string]any{"role": "user", "content": "hi"}))
+		Expect(asJSON(messages[1])).To(Equal(map[string]any{"role": "assistant", "content": "hello"}))
 	})
 
 	It("sends the model's earlier reasoning back with the tool call it led to", func() {
@@ -121,10 +127,12 @@ var _ = Describe("ConvertToChatMessages", func() {
 		messages := llm.ConvertToChatMessages(contents)
 
 		Expect(messages).To(HaveLen(2))
-		Expect(messages[1].ReasoningContent).To(Equal("I should look the weather up."))
-		Expect(messages[1].Content).To(BeEmpty())
-		Expect(messages[1].ToolCalls).To(HaveLen(1))
-		Expect(messages[1].ToolCalls[0].Function.Arguments).To(Equal(`{"location":"Chicago"}`))
+		call := asJSON(messages[1])
+		Expect(call["reasoning_content"]).To(Equal("I should look the weather up."))
+		Expect(call).NotTo(HaveKey("content"))
+		calls := call["tool_calls"].([]any)
+		Expect(calls).To(HaveLen(1))
+		Expect(calls[0].(map[string]any)["function"].(map[string]any)["arguments"]).To(Equal(`{"location":"Chicago"}`))
 	})
 
 	It("skips content with empty text", func() {
