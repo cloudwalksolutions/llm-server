@@ -65,10 +65,10 @@ became 2816 tokens.
 - `go/llm` and `python/cloudwalk_llm` — the ADK client packages apps import, on the official
   OpenAI SDKs; released as `go/vX.Y.Z` + `python/vX.Y.Z` tags on one commit. Keep the two
   behaviourally identical: a behaviour added to one gets the same test in the other
-- `go/cmd` — `cllm`, the client package as a binary and nothing more: every command runs
-  through `go/llm`, so a capability `cllm` needs goes into both client packages first.
-  `tests/test-cllm.sh` (`make test-cllm`) runs the binary against the live server and is the
-  end-to-end proof of the packages, the router and the instances together
+- `go/cmd` — `cllm`, the client package as a binary and nothing more: every command is a few
+  lines of cobra over `go/llm`, so a capability `cllm` needs goes into both client packages
+  first, with its tests there. The CLI has no suite of its own and is outside the coverage
+  gate: the SDK's tests and `make go-integration` are the proof, the skill is the manual
 - `.env` — `LLM_HOST`, `LLAMA_API_KEY`, `SSH_PASS` or `SSH_KEY`, and the SSH target
   `LLM_SSH_HOST`/`LLM_SSH_USER`/`LLM_SSH_JUMP` (gitignored). This repo is public: no
   address, user or host name belongs in a committed file, commit message or PR
@@ -90,7 +90,7 @@ make verify         # config vs deployed vs running process
 ## Make Targets
 
 ```
-make lint | test-unit | test-context | verify | test-drift | test | test-models | test-cllm
+make lint | test-unit | test-context | verify | test-drift | test | test-models
 make go-test | py-test | go-integration | py-integration   # client packages; USE_OLLAMA=false skips Ollama
 make deploy | deploy-dry | benchmark | benchmark-accept | bench-agent
 make kv-study-plan | kv-study

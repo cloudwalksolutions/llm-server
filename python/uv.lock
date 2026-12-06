@@ -339,6 +339,7 @@ dependencies = [
     { name = "google-adk" },
     { name = "httpx" },
     { name = "openai" },
+    { name = "pyyaml" },
 ]
 
 [package.dev-dependencies]
@@ -353,6 +354,7 @@ requires-dist = [
     { name = "google-adk", specifier = ">=2.7,<3" },
     { name = "httpx", specifier = ">=0.27,<1.0" },
     { name = "openai", specifier = ">=2,<3" },
+    { name = "pyyaml", specifier = ">=6,<7" },
 ]
 
 [package.metadata.requires-dev]
