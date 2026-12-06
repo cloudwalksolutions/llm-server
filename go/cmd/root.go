@@ -34,7 +34,7 @@ func RunContext(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	root.Flags().StringP("reasoning", "r", "", "how hard the model thinks first: off, low, medium or high (off when left out, as the client package does)")
 	root.Flags().String("tools", "", "a JSON file of OpenAI tool definitions to offer; prints the calls the model makes and never runs them")
 	root.Flags().Bool("json", false, "print one JSON object: content, reasoning, tool_calls, usage, timings")
-	root.AddCommand(modelsCmd(), healthCmd(), transcribeCmd(), generateCmd(), videoCmd())
+	root.AddCommand(modelsCmd(), healthCmd(), transcribeCmd(), generateCmd(), videoCmd(), skillsCmd())
 	root.SetArgs(append([]string{}, args...))
 	root.SetOut(stdout)
 	root.SetErr(stderr)
