@@ -27,8 +27,16 @@ async function routeRequest(r) {
     return;
   }
 
+  r.variables.llama_body = hearsNothingUntilTheFirstToken(r, body)
+    ? JSON.stringify(Object.assign(body, { return_progress: true }))
+    : r.requestText || '';
+
   const named = '@backend_' + target.replace(/[^a-zA-Z0-9_]/g, '_');
   r.internalRedirect(named);
+}
+
+function hearsNothingUntilTheFirstToken(r, body) {
+  return r.uri === '/v1/chat/completions' && body.stream === true && body.return_progress === undefined;
 }
 
 async function listModels(r) {

@@ -106,6 +106,7 @@ render_router() {
         proxy_set_header Connection \"\";
         proxy_set_header Host \$host;
         proxy_set_header Authorization \$http_authorization;
+        proxy_set_body \$llama_body;
         proxy_buffering off;
         proxy_request_buffering on;
         proxy_cache off;
