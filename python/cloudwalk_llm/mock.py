@@ -1,3 +1,4 @@
+import asyncio
 from typing import AsyncGenerator
 
 from google.adk.models._capabilities import LlmCapabilities
@@ -14,7 +15,8 @@ def text_response(text: str) -> LlmResponse:
 
 class MockLlm(BaseLlm):
     model: str = "mock-llm"
-    _responses: list[LlmResponse] = PrivateAttr(default_factory=lambda: [text_response("mock response")])
+    _turns: list[list[LlmResponse]] = PrivateAttr(default_factory=lambda: [[text_response("mock response")]])
+    _delay: float = PrivateAttr(default=0.0)
     _errors: list[Exception] = PrivateAttr(default_factory=list)
     _requests: list[LlmRequest] = PrivateAttr(default_factory=list)
 
@@ -27,10 +29,18 @@ class MockLlm(BaseLlm):
         return self._requests
 
     def set_text(self, text: str):
-        self._responses = [text_response(text)]
+        self.set_turns([text_response(text)])
 
     def set_responses(self, *responses: LlmResponse):
-        self._responses = list(responses)
+        self.set_turns(list(responses))
+
+    def set_turns(self, *turns: list[LlmResponse]):
+        """Answers each call with the next turn's responses, repeating the last turn once the others are used."""
+        self._turns = list(turns)
+
+    def set_delay(self, seconds: float):
+        """Waits this long before answering each call, like a model that is slow to start."""
+        self._delay = seconds
 
     def set_error(self, error: Exception):
         self._errors = [error]
@@ -39,7 +49,9 @@ class MockLlm(BaseLlm):
         self, llm_request: LlmRequest, stream: bool = False
     ) -> AsyncGenerator[LlmResponse, None]:
         self._requests.append(llm_request)
+        await asyncio.sleep(self._delay)
         if self._errors:
             raise self._errors.pop(0)
-        for response in self._responses:
+        turn = self._turns.pop(0) if len(self._turns) > 1 else self._turns[0]
+        for response in turn:
             yield response

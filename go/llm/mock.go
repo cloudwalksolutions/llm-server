@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"iter"
+	"time"
 
 	adkmodel "google.golang.org/adk/v2/model"
 	"google.golang.org/genai"
@@ -17,32 +18,43 @@ var defaultMockResponse = &adkmodel.LLMResponse{
 }
 
 type MockLLM struct {
-	responses []*adkmodel.LLMResponse
-	errors    []error
+	turns  [][]*adkmodel.LLMResponse
+	delay  time.Duration
+	errors []error
 }
 
 func NewMockLLM(responses ...*adkmodel.LLMResponse) *MockLLM {
 	if len(responses) == 0 {
 		responses = []*adkmodel.LLMResponse{defaultMockResponse}
 	}
-	return &MockLLM{responses: responses}
+	return &MockLLM{turns: [][]*adkmodel.LLMResponse{responses}}
 }
 
 func (m *MockLLM) Reset() {
-	m.responses = []*adkmodel.LLMResponse{defaultMockResponse}
+	m.turns = [][]*adkmodel.LLMResponse{{defaultMockResponse}}
 	m.errors = nil
 }
 
 func (m *MockLLM) SetResponses(responses ...*adkmodel.LLMResponse) {
-	m.responses = responses
+	m.SetTurns(responses)
+}
+
+// SetTurns answers each call with the next turn's responses, repeating the last turn once the others are used.
+func (m *MockLLM) SetTurns(turns ...[]*adkmodel.LLMResponse) {
+	m.turns = turns
 }
 
 func (m *MockLLM) SetText(text string) {
-	m.responses = []*adkmodel.LLMResponse{{
+	m.SetTurns([]*adkmodel.LLMResponse{{
 		Content:      &genai.Content{Role: "model", Parts: []*genai.Part{{Text: text}}},
 		TurnComplete: true,
-	}}
+	}})
 	m.errors = nil
+}
+
+// SetDelay waits this long before answering each call, like a model that is slow to start.
+func (m *MockLLM) SetDelay(delay time.Duration) {
+	m.delay = delay
 }
 
 func (m *MockLLM) SetError(err error) {
@@ -53,8 +65,14 @@ func (m *MockLLM) Name() string {
 	return "mock-llm"
 }
 
-func (m *MockLLM) GenerateContent(_ context.Context, _ *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
+func (m *MockLLM) GenerateContent(ctx context.Context, _ *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
 	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+		select {
+		case <-ctx.Done():
+			yield(nil, ctx.Err())
+			return
+		case <-time.After(m.delay):
+		}
 		if len(m.errors) > 0 {
 			err := m.errors[0]
 			m.errors = m.errors[1:]
@@ -62,7 +80,11 @@ func (m *MockLLM) GenerateContent(_ context.Context, _ *adkmodel.LLMRequest, _ b
 				return
 			}
 		}
-		for _, resp := range m.responses {
+		turn := m.turns[0]
+		if len(m.turns) > 1 {
+			m.turns = m.turns[1:]
+		}
+		for _, resp := range turn {
 			if !yield(resp, nil) {
 				return
 			}

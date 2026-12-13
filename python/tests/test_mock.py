@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 from google.adk.models.llm_response import LlmResponse
 from google.genai import types
@@ -39,6 +41,24 @@ async def test_raises_a_set_error_once_then_answers_again():
     with pytest.raises(RuntimeError, match="LLM error"):
         await reply(mock)
     assert await reply(mock) == "mock response"
+
+
+async def test_answers_each_call_with_the_next_turn_and_repeats_the_last():
+    def said(text):
+        return [LlmResponse(content=types.Content(role="model", parts=[types.Part(text=text)]))]
+
+    mock = MockLlm()
+    mock.set_turns(said("searching"), said("still searching"), said("found it"))
+
+    assert [await reply(mock) for _ in range(4)] == ["searching", "still searching", "found it", "found it"]
+
+
+async def test_stays_quiet_for_the_delay_it_was_given_before_answering():
+    mock = MockLlm()
+    mock.set_delay(1)
+
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(reply(mock), timeout=0.05)
 
 
 async def test_records_the_requests_it_was_sent():
