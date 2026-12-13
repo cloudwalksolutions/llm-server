@@ -53,6 +53,13 @@ async def test_answers_each_call_with_the_next_turn_and_repeats_the_last():
     assert [await reply(mock) for _ in range(4)] == ["searching", "still searching", "found it", "found it"]
 
 
+async def test_answers_with_the_default_reply_when_it_was_set_no_turns():
+    mock = MockLlm()
+    mock.set_turns()
+
+    assert await reply(mock) == "mock response"
+
+
 async def test_stays_quiet_for_the_delay_it_was_given_before_answering():
     mock = MockLlm()
     mock.set_delay(1)

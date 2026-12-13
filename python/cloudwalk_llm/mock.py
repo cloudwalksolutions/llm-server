@@ -36,7 +36,7 @@ class MockLlm(BaseLlm):
 
     def set_turns(self, *turns: list[LlmResponse]):
         """Answers each call with the next turn's responses, repeating the last turn once the others are used."""
-        self._turns = list(turns)
+        self._turns = list(turns) or [[text_response("mock response")]]
 
     def set_delay(self, seconds: float):
         """Waits this long before answering each call, like a model that is slow to start."""

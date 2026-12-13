@@ -31,7 +31,8 @@ func NewMockLLM(responses ...*adkmodel.LLMResponse) *MockLLM {
 }
 
 func (m *MockLLM) Reset() {
-	m.turns = [][]*adkmodel.LLMResponse{{defaultMockResponse}}
+	m.SetTurns()
+	m.delay = 0
 	m.errors = nil
 }
 
@@ -41,6 +42,9 @@ func (m *MockLLM) SetResponses(responses ...*adkmodel.LLMResponse) {
 
 // SetTurns answers each call with the next turn's responses, repeating the last turn once the others are used.
 func (m *MockLLM) SetTurns(turns ...[]*adkmodel.LLMResponse) {
+	if len(turns) == 0 {
+		turns = [][]*adkmodel.LLMResponse{{defaultMockResponse}}
+	}
 	m.turns = turns
 }
 
@@ -69,9 +73,11 @@ func (m *MockLLM) GenerateContent(ctx context.Context, _ *adkmodel.LLMRequest, _
 	return func(yield func(*adkmodel.LLMResponse, error) bool) {
 		select {
 		case <-ctx.Done():
-			yield(nil, ctx.Err())
-			return
 		case <-time.After(m.delay):
+		}
+		if err := ctx.Err(); err != nil {
+			yield(nil, err)
+			return
 		}
 		if len(m.errors) > 0 {
 			err := m.errors[0]

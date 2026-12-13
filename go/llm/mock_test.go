@@ -23,13 +23,16 @@ var _ = Describe("MockLLM", func() {
 		Expect(mock.Name()).To(Equal("mock-llm"))
 	})
 
-	It("forgets a set error and text on Reset and answers with the default response again", func() {
+	It("forgets a set error, text and delay on Reset and answers with the default response again", func() {
 		mock.SetText("391")
 		mock.SetError(errors.New("LLM error"))
+		mock.SetDelay(time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
 
 		mock.Reset()
 
-		text, err := llm.GenerateText(context.Background(), mock, "", "hello")
+		text, err := llm.GenerateText(ctx, mock, "", "hello")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(text).To(Equal("mock response"))
 	})
@@ -59,6 +62,26 @@ var _ = Describe("MockLLM", func() {
 		}
 
 		Expect(replies).To(Equal([]string{"searching", "still searching", "found it", "found it"}))
+	})
+
+	It("answers with the default response when it was set no turns", func() {
+		mock.SetTurns()
+
+		text, err := llm.GenerateText(context.Background(), mock, "", "hello")
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(text).To(Equal("mock response"))
+	})
+
+	It("never answers a call whose context is already cancelled", func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		for range 20 {
+			_, err := llm.GenerateText(ctx, mock, "", "hello")
+
+			Expect(err).To(MatchError(context.Canceled))
+		}
 	})
 
 	It("stays quiet for the delay it was given before answering", func() {
